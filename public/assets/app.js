@@ -207,13 +207,13 @@
       if(!wbAudioCtx) wbAudioCtx = new Ctx();
       if(wbAudioCtx.state === 'suspended') wbAudioCtx.resume();
       const now = wbAudioCtx.currentTime;
-      [[587.33, 0, 0.38], [880.0, 0.14, 0.65]].forEach(([freq, offset, dur]) => {
+      [[587.33, 0, 0.3], [880.0, 0.12, 0.48]].forEach(([freq, offset, dur]) => {
         const osc = wbAudioCtx.createOscillator();
         const gain = wbAudioCtx.createGain();
-        osc.type = 'triangle';
+        osc.type = 'sine';
         osc.frequency.setValueAtTime(freq, now + offset);
         gain.gain.setValueAtTime(0.001, now + offset);
-        gain.gain.exponentialRampToValueAtTime(0.18, now + offset + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.11, now + offset + 0.02);
         gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + dur);
         osc.connect(gain);
         gain.connect(wbAudioCtx.destination);
@@ -245,6 +245,7 @@
       all:     { hero:true,  goal:true,  kpis:true,  map:true,  ranking:true,  feed:true  },
       hero:    { hero:true,  goal:true,  kpis:false, map:false, ranking:false, feed:false },
       ranking: { hero:false, goal:false, kpis:false, map:false, ranking:true,  feed:false },
+      map:     { hero:false, goal:false, kpis:false, map:true,  ranking:false, feed:false },
       geo:     { hero:false, goal:false, kpis:false, map:true,  ranking:true,  feed:false },
       feed:    { hero:false, goal:false, kpis:false, map:false, ranking:false, feed:true  }
     };
@@ -255,6 +256,30 @@
       return 'custom';
     };
 
+    const defaultPlaylistSteps = [
+      { key:'ranking', label:'🏆 อันดับจังหวัดสูงสุด', enabled:true,  seconds:10 },
+      { key:'map',     label:'🗺️ แผนที่ประเทศไทย',     enabled:true,  seconds:5  },
+      { key:'feed',    label:'♥ รายการร่วมบุญล่าสุด',  enabled:true,  seconds:8  },
+      { key:'hero',    label:'💰 ยอดรวม & เป้าหมาย',   enabled:false, seconds:8  },
+      { key:'geo',     label:'🗺️ แผนที่ + จังหวัดคู่กัน', enabled:false, seconds:8  },
+      { key:'all',     label:'🎬 ครบทุกส่วน',          enabled:false, seconds:10 }
+    ];
+    let wbPlaylist = { playing: false, steps: defaultPlaylistSteps.map(s => ({ ...s })) };
+    try{
+      const savedPl = JSON.parse(localStorage.getItem('wb-playlist-v1') || 'null');
+      if(savedPl && typeof savedPl === 'object'){
+        wbPlaylist.playing = !!savedPl.playing;
+        if(Array.isArray(savedPl.steps)){
+          wbPlaylist.steps = defaultPlaylistSteps.map(def => {
+            const found = savedPl.steps.find(x => x.key === def.key);
+            if(!found) return { ...def };
+            return { ...def, enabled: !!found.enabled, seconds: Math.max(2, Math.min(300, parseInt(found.seconds, 10) || def.seconds)) };
+          });
+        }
+      }
+    }catch(_){}
+    const savePlaylist = () => localStorage.setItem('wb-playlist-v1', JSON.stringify(wbPlaylist));
+
     const [initialData, thGeo] = await Promise.all([
       api('wallboard', { campaign_id: wbSelectedCampaign, scope: wbScope }),
       loadThailandGeo().catch(() => null)
@@ -263,11 +288,17 @@
     let currentData = initialData;
     let displayedSatang = Number(initialData.confirmed_satang || 0);
     let animFrame = null;
+    let bumpTimer = null;
     let seenIds = new Set((initialData.recent_feed || []).map(x => x.id));
     let highlightedIds = new Set();
     let pulseProvince = (initialData.recent_feed || []).find(x => x.province)?.province || (initialData.top_provinces?.[0]?.province || '');
     let celebrateTimer = null;
     let wakeLockSentinel = null;
+
+    let prevProvAmounts = { ...(initialData.province_amounts || {}) };
+    let prevProvRanks = {};
+    (initialData.top_provinces || []).forEach((p, idx) => { prevProvRanks[p.province] = idx + 1; });
+    const activeProvHits = new Map();
 
     const geoProvLookup = {};
     if(thGeo?.provinces){ thGeo.provinces.forEach(gp => { geoProvLookup[gp.th] = gp; }); }
@@ -301,18 +332,30 @@
 
       <div class="wb-scene-bar">
         <div class="wb-scene-presets">
-          <span class="wb-scene-label">🎬 เลือกฉากออกจอ LIVE:</span>
+          <span class="wb-scene-label">🎬 ฉาก LIVE:</span>
           <button type="button" class="wb-scene-pill" data-wb-preset="all">ครบทุกส่วน</button>
-          <button type="button" class="wb-scene-pill" data-wb-preset="hero">💰 ยอดรวม & เป้าหมาย</button>
-          <button type="button" class="wb-scene-pill" data-wb-preset="ranking">🏆 อันดับจังหวัดสูงสุด</button>
-          <button type="button" class="wb-scene-pill" data-wb-preset="geo">🗺️ แผนที่ + จังหวัด</button>
-          <button type="button" class="wb-scene-pill" data-wb-preset="feed">♥ รายการร่วมบุญล่าสุด</button>
+          <button type="button" class="wb-scene-pill" data-wb-preset="hero">💰 ยอด & เป้าหมาย</button>
+          <button type="button" class="wb-scene-pill" data-wb-preset="ranking">🏆 อันดับจังหวัด</button>
+          <button type="button" class="wb-scene-pill" data-wb-preset="map">🗺️ แผนที่</button>
+          <button type="button" class="wb-scene-pill" data-wb-preset="geo">🗺️ แผนที่+จังหวัด</button>
+          <button type="button" class="wb-scene-pill" data-wb-preset="feed">♥ รายการล่าสุด</button>
         </div>
 
         <div class="wb-controls">
-          <button type="button" class="wb-ctrl-btn" id="wb-clean-chrome-btn" title="ซ่อนแถบเมนูด้านบนทั้งหมด เพื่อนำภาพเฉพาะส่วนที่เลือกขึ้นจอทีวีสดหรือ OBS">📺 ซ่อนแถบเมนู (ออกจอสด)</button>
+          <button type="button" class="wb-ctrl-btn ${wbPlaylist.playing?'active':''}" id="wb-autoplay-btn" title="เปิด/ปิดโหมดสลับหน้าจออัตโนมัติตามเวลาที่ตั้งไว้">▶ สลับหน้าอัตโนมัติ</button>
+          <div class="wb-picker-wrap" id="wb-playlist-wrap">
+            <button type="button" class="wb-ctrl-btn" id="wb-playlist-btn" title="เลือกหน้าและตั้งจำนวนวินาทีของการสลับหน้าอัตโนมัติ">⏱ ตั้งเวลาสลับ ▾</button>
+            <div class="wb-playlist-popover hidden" id="wb-playlist-popover">
+              <div class="wb-popover-title"><span>ลำดับและเวลาสลับหน้าอัตโนมัติ</span><small class="muted">วินาที/หน้า</small></div>
+              ${wbPlaylist.steps.map(st => `<div class="wb-playlist-row">
+                <label><input type="checkbox" data-pl-chk="${esc(st.key)}" ${st.enabled?'checked':''}> <span>${esc(st.label)}</span></label>
+                <span class="wb-sec-wrap"><input type="number" class="wb-sec-input" min="2" max="300" data-pl-sec="${esc(st.key)}" value="${st.seconds}"> วิ</span>
+              </div>`).join('')}
+            </div>
+          </div>
+          <button type="button" class="wb-ctrl-btn" id="wb-clean-chrome-btn" title="ซ่อนแถบเมนูด้านบนทั้งหมด เพื่อนำภาพเฉพาะส่วนที่เลือกขึ้นจอทีวีสดหรือ OBS">📺 ซ่อนแถบเมนู</button>
           <div class="wb-picker-wrap" id="wb-picker-wrap">
-            <button type="button" class="wb-ctrl-btn" id="wb-picker-btn">🎛 เลือกส่วนแสดงผลเอง ▾</button>
+            <button type="button" class="wb-ctrl-btn" id="wb-picker-btn">🎛 ผสมส่วนเอง ▾</button>
             <div class="wb-widget-popover hidden" id="wb-widget-popover">
               <div class="wb-popover-title"><span>เลือกส่วนที่ต้องการให้ออกจอ LIVE</span><small class="muted">เลือกผสมได้</small></div>
               <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="hero"> <span>💰 ยอดบริจาคหลัก (ตัวเลขใหญ่)</span></label>
@@ -322,7 +365,7 @@
               <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="ranking"> <span>🏆 อันดับจังหวัดสูงสุด</span></label>
               <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="feed"> <span>♥ รายการร่วมบริจาคล่าสุด</span></label>
               <div class="wb-popover-divider"></div>
-              <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="celebrate"> <span>🎉 แบนเนอร์เด้งฉลองเมื่อยอดใหม่เข้า</span></label>
+              <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="celebrate"> <span>🎉 แถบแจ้งเตือนเมื่อมียอดใหม่เข้า</span></label>
             </div>
           </div>
         </div>
@@ -331,6 +374,7 @@
       <div id="wb-celebrate-slot" class="hidden"></div>
 
       <div class="wb-grid" id="wb-dynamic-grid"></div>
+      <div class="progress-line wb-playlist-bar ${wbPlaylist.playing?'':'hidden'}" id="wb-playlist-bar"><div id="wb-playlist-fill" class="w-pct-0"></div></div>
     </div>`;
 
     const shellEl = $('#wb-shell');
@@ -349,32 +393,60 @@
     updateClock();
     const clockTimer = setInterval(updateClock, 1000);
 
-    const animateCounterTo = (targetSatang) => {
-      const heroAmtEl = $('#wb-hero-amount');
-      if(!heroAmtEl){
-        displayedSatang = targetSatang;
-        return;
-      }
+    const animateCounterTo = (targetSatang, provRolls = []) => {
       if(animFrame) cancelAnimationFrame(animFrame);
+      const heroAmtEl = $('#wb-hero-amount');
+      const soloAmtEl = $('#wb-solo-total-amount');
+      const soloBoxEl = $('#wb-solo-total-box');
       const startVal = displayedSatang;
       const diff = targetSatang - startVal;
-      if(diff === 0){
-        heroAmtEl.textContent = money(targetSatang);
+
+      if(diff !== 0 || provRolls.length > 0){
+        heroAmtEl?.classList.add('is-bumping');
+        soloBoxEl?.classList.add('is-bumping');
+        if(bumpTimer) clearTimeout(bumpTimer);
+        bumpTimer = setTimeout(() => {
+          $('#wb-hero-amount')?.classList.remove('is-bumping');
+          $('#wb-solo-total-box')?.classList.remove('is-bumping');
+        }, 1600);
+      }
+
+      if(diff === 0 && !provRolls.length){
+        if(heroAmtEl) heroAmtEl.textContent = money(targetSatang);
+        if(soloAmtEl) soloAmtEl.textContent = money(targetSatang);
         return;
       }
+
       const startTime = performance.now();
-      const duration = 900;
+      const duration = 750;
       const step = (ts) => {
         const t = Math.min(1, (ts - startTime) / duration);
         const eased = 1 - Math.pow(1 - t, 3);
         const cur = Math.round(startVal + diff * eased);
         displayedSatang = cur;
-        if(heroAmtEl.isConnected) heroAmtEl.textContent = money(cur);
+        const hEl = $('#wb-hero-amount');
+        const sEl = $('#wb-solo-total-amount');
+        if(hEl) hEl.textContent = money(cur);
+        if(sEl) sEl.textContent = money(cur);
+
+        provRolls.forEach(({ province, fromSatang, toSatang }) => {
+          const pCur = Math.round(fromSatang + (toSatang - fromSatang) * eased);
+          shellEl.querySelectorAll(`[data-wb-prov-amt="${CSS.escape(province)}"]`).forEach(el => {
+            el.textContent = money(pCur);
+          });
+        });
+
         if(t < 1){
           animFrame = requestAnimationFrame(step);
         } else {
           displayedSatang = targetSatang;
-          if(heroAmtEl.isConnected) heroAmtEl.textContent = money(targetSatang);
+          if(hEl) hEl.textContent = money(targetSatang);
+          if(sEl) sEl.textContent = money(targetSatang);
+          provRolls.forEach(({ province, toSatang }) => {
+            shellEl.querySelectorAll(`[data-wb-prov-amt="${CSS.escape(province)}"]`).forEach(el => {
+              el.textContent = money(toSatang);
+            });
+          });
         }
       };
       animFrame = requestAnimationFrame(step);
@@ -385,11 +457,11 @@
       const slot = $('#wb-celebrate-slot');
       if(!slot || !item) return;
       const who = strictPrivacy ? 'ผู้มีจิตศรัทธา' : (item.donor_short || 'ผู้มีจิตศรัทธา');
-      const provTxt = item.province ? ` (จ.${item.province})` : '';
+      const provTxt = item.province ? ` · จ.${item.province}` : '';
       slot.className = 'wb-celebrate';
-      slot.innerHTML = `<div class="wb-celebrate-main"><span>🎉 ยอดร่วมบุญใหม่!</span> <strong>${esc(who + provTxt)}</strong> <span>ร่วมบริจาคใน ${esc(item.campaign_name || '')}</span></div><span class="wb-celebrate-amt">+${esc(money(item.amount_satang))}</span>`;
+      slot.innerHTML = `<div class="wb-celebrate-main"><span class="wb-celebrate-badge">รายการใหม่</span> <strong>${esc(who + provTxt)}</strong> <span class="muted">${esc(item.campaign_name || '')}</span></div><span class="wb-celebrate-amt">+${esc(money(item.amount_satang))}</span>`;
       if(celebrateTimer) clearTimeout(celebrateTimer);
-      celebrateTimer = setTimeout(() => { slot.className = 'hidden'; }, 7500);
+      celebrateTimer = setTimeout(() => { slot.className = 'hidden'; }, 6000);
     };
 
     const [baseMapX, baseMapY, baseMapW, baseMapH] = thGeo?.viewBox || [0, 0, 608, 1080];
@@ -461,18 +533,30 @@
       <span class="wb-legend-scale">น้อย <i class="wb-swatch s0"></i><i class="wb-swatch s1"></i><i class="wb-swatch s2"></i><i class="wb-swatch s3"></i><i class="wb-swatch s4"></i> มาก</span>
     </div>`;
 
+    const getActiveHit = (provName) => {
+      const h = activeProvHits.get(provName);
+      if(!h) return null;
+      if(Date.now() > h.expiresAt){
+        activeProvHits.delete(provName);
+        return null;
+      }
+      return h;
+    };
+
     const buildCompactRankingHtml = (data, limit = 5) => {
       const tp = (data.top_provinces || []).slice(0, limit);
       if(!tp.length) return '<div class="muted mini">ยังไม่มีข้อมูลจังหวัดในช่วงนี้</div>';
       return tp.map((p, i) => {
         const mCls = i === 0 ? 'm-1' : i === 1 ? 'm-2' : i === 2 ? 'm-3' : '';
-        return `<div class="wb-top-prov-row">
+        const hit = getActiveHit(p.province);
+        return `<div class="wb-top-prov-row ${hit ? 'is-hit' : ''}" data-wb-prov-card="${esc(p.province)}">
           <div class="wb-top-prov-left">
             <span class="wb-prov-medal ${mCls}">#${i + 1}</span>
             <span class="wb-prov-name">จ.${esc(p.province)}</span>
             <span class="wb-prov-donors">${num(p.donor_count)} ท่าน</span>
+            ${hit && hit.deltaSatang > 0 ? `<span class="wb-delta-pill">+${esc(money(hit.deltaSatang))}</span>` : ''}
           </div>
-          <strong>${esc(money(p.amount_satang))}</strong>
+          <strong data-wb-prov-amt="${esc(p.province)}">${esc(money(p.amount_satang))}</strong>
         </div>`;
       }).join('');
     };
@@ -484,13 +568,24 @@
       const cardsHtml = tp.length ? `<div class="${isSoloScreen ? 'wb-solo-prov-grid' : 'wb-top-prov-list'}">${tp.map((p, i) => {
         const mCls = i === 0 ? 'm-1' : i === 1 ? 'm-2' : i === 2 ? 'm-3' : '';
         const pct = Math.min(100, Math.max(2, Math.round(((Number(p.amount_satang) || 0) / maxP) * 100)));
-        return `<div class="wb-solo-prov-card ${i === 0 ? 'podium-1' : ''}">
+        const hit = getActiveHit(p.province);
+        const clsList = [
+          'wb-solo-prov-card',
+          i === 0 ? 'podium-1' : '',
+          hit ? 'is-hit' : '',
+          hit && hit.rankImprovedTo ? 'is-rank-up' : ''
+        ].filter(Boolean).join(' ');
+        return `<div class="${clsList}" data-wb-prov-card="${esc(p.province)}">
           <div class="wb-solo-prov-top">
             <div class="wb-solo-prov-name">
               <span class="wb-prov-medal ${mCls}">#${i + 1}</span>
               <span>จ.${esc(p.province)}</span>
+              ${hit && hit.rankImprovedTo ? `<span class="wb-rankup-pill">ขึ้นอันดับ #${hit.rankImprovedTo}</span>` : ''}
             </div>
-            <span class="wb-solo-prov-amt">${esc(money(p.amount_satang))}</span>
+            <div class="wb-solo-prov-right">
+              ${hit && hit.deltaSatang > 0 ? `<span class="wb-delta-pill">+${esc(money(hit.deltaSatang))}</span>` : ''}
+              <span class="wb-solo-prov-amt" data-wb-prov-amt="${esc(p.province)}">${esc(money(p.amount_satang))}</span>
+            </div>
           </div>
           <div class="progress-line wb-prov-bar"><div class="w-pct-${pct}"></div></div>
           <div class="wb-solo-prov-meta">
@@ -506,7 +601,7 @@
             <h2 class="wb-ranking-solo-title">🏆 อันดับจังหวัดที่ร่วมบริจาคสูงสุด</h2>
             <div class="wb-ranking-solo-sub">${esc(sel.name)} · ${wbScope === 'today' ? `ยอดประจำวันที่ ${esc(data.today_date)}` : 'ยอดสะสมที่ยืนยันแล้ว'}</div>
           </div>
-          ${!wbWidgets.hero ? `<div class="wb-ranking-solo-total"><span>ยอดบริจาครวม</span><strong>${esc(money(data.confirmed_satang || 0))}</strong></div>` : ''}
+          ${!wbWidgets.hero ? `<div class="wb-ranking-solo-total" id="wb-solo-total-box"><span>ยอดบริจาครวม</span><strong id="wb-solo-total-amount">${esc(money(displayedSatang))}</strong></div>` : ''}
         </div>
         ${cardsHtml}
       </section>`;
@@ -663,7 +758,7 @@
                 ${item.province ? `<span class="wb-feed-prov">จ.${esc(item.province)}</span>` : ''}
                 ${item.distribution_label ? `<span class="wb-feed-dist">${esc(item.distribution_label)}</span>` : ''}
               </div>
-              <div class="wb-feed-sub">${esc(item.campaign_name)}${!strictPrivacy && item.phone_masked ? ` · ${esc(item.phone_masked)}` : ''}</div>
+              <div class="wb-feed-sub">${esc(item.campaign_name)}${!strictPrivacy && item.phone_masked ? ` · <span class="wb-phone-inline">${esc(item.phone_masked)}</span>` : ''}</div>
             </div>
             <div class="wb-feed-right">
               <strong class="wb-feed-amt">+${esc(money(item.amount_satang))}</strong>
@@ -761,12 +856,16 @@
       if(isInitial){
         displayedSatang = Number(data.confirmed_satang || 0);
         const heroAmtEl = $('#wb-hero-amount');
+        const soloAmtEl = $('#wb-solo-total-amount');
         if(heroAmtEl) heroAmtEl.textContent = money(displayedSatang);
+        if(soloAmtEl) soloAmtEl.textContent = money(displayedSatang);
       } else {
-        animateCounterTo(Number(data.confirmed_satang || 0));
+        animateCounterTo(Number(data.confirmed_satang || 0), pendingProvRolls);
+        pendingProvRolls = [];
       }
     };
 
+    let pendingProvRolls = [];
     renderWallboardData(initialData, true);
 
     // Poll every 5 seconds when visible
@@ -780,20 +879,53 @@
         if(resetSeen){
           seenIds = new Set((next.recent_feed || []).map(x => x.id));
           highlightedIds.clear();
+          activeProvHits.clear();
+          prevProvAmounts = { ...(next.province_amounts || {}) };
+          prevProvRanks = {};
+          (next.top_provinces || []).forEach((p, idx) => { prevProvRanks[p.province] = idx + 1; });
           pulseProvince = (next.recent_feed || []).find(x => x.province)?.province || (next.top_provinces?.[0]?.province || '');
           renderWallboardData(next, true);
         } else {
           const freshItems = (next.recent_feed || []).filter(x => x.id && !seenIds.has(x.id));
+          const nextProvAmts = next.province_amounts || {};
+          const nextRanks = {};
+          (next.top_provinces || []).forEach((p, idx) => { nextRanks[p.province] = idx + 1; });
+
+          const rolls = [];
+          let fxTargetProv = '';
+          Object.entries(nextProvAmts).forEach(([prov, newAmtRaw]) => {
+            const newAmt = Number(newAmtRaw) || 0;
+            const oldAmt = Number(prevProvAmounts[prov] || 0);
+            if(newAmt > oldAmt){
+              const oldRank = prevProvRanks[prov] || 999;
+              const newRank = nextRanks[prov] || 999;
+              activeProvHits.set(prov, {
+                deltaSatang: newAmt - oldAmt,
+                rankImprovedTo: (newRank < oldRank && newRank <= 10) ? newRank : 0,
+                expiresAt: Date.now() + 8500
+              });
+              rolls.push({ province: prov, fromSatang: oldAmt, toSatang: newAmt });
+              if(!fxTargetProv) fxTargetProv = prov;
+            }
+          });
+          prevProvAmounts = { ...nextProvAmts };
+          prevProvRanks = nextRanks;
+
           if(freshItems.length > 0){
             freshItems.forEach(x => {
               seenIds.add(x.id);
               highlightedIds.add(x.id);
             });
             const newest = freshItems[0];
-            if(newest.province) pulseProvince = newest.province;
+            if(newest.province){
+              pulseProvince = newest.province;
+              fxTargetProv = newest.province;
+            }
             if(soundOn) playBroadcastChime();
             showCelebration(newest);
           }
+
+          pendingProvRolls = rolls;
           renderWallboardData(next, false);
         }
       }catch(_){}
@@ -804,11 +936,146 @@
     const onVisChange = () => { if(!document.hidden) pollNow(false); };
     document.addEventListener('visibilitychange', onVisChange);
 
+    // Auto-Rotate Playlist Engine
+    let playlistIdx = 0;
+    let slideStartedAt = performance.now();
+    const autoplayBtn = $('#wb-autoplay-btn');
+    const plBarEl = $('#wb-playlist-bar');
+    const plFillEl = $('#wb-playlist-fill');
+
+    const getEnabledPlaylistSteps = () => wbPlaylist.steps.filter(s => s.enabled && scenePresets[s.key]);
+
+    const applySlideAtIndex = (idx, animateFade = true) => {
+      const activeSteps = getEnabledPlaylistSteps();
+      if(!activeSteps.length) return;
+      playlistIdx = ((idx % activeSteps.length) + activeSteps.length) % activeSteps.length;
+      const step = activeSteps[playlistIdx];
+      wbWidgets = { ...wbWidgets, ...scenePresets[step.key] };
+      saveWidgets();
+      slideStartedAt = performance.now();
+      renderWallboardData(currentData, true);
+      if(animateFade && dynGridEl){
+        dynGridEl.classList.remove('wb-slide-enter');
+        void dynGridEl.offsetWidth;
+        dynGridEl.classList.add('wb-slide-enter');
+      }
+    };
+
+    const syncAutoplayUI = (remainSec = null) => {
+      if(autoplayBtn){
+        autoplayBtn.classList.toggle('active', wbPlaylist.playing);
+        autoplayBtn.textContent = wbPlaylist.playing
+          ? `⏸ กำลังสลับหน้า${remainSec !== null ? ` (${remainSec} วิ)` : ''}`
+          : '▶ สลับหน้าอัตโนมัติ';
+      }
+      plBarEl?.classList.toggle('hidden', !wbPlaylist.playing);
+      if(!wbPlaylist.playing && plFillEl) plFillEl.className = 'w-pct-0';
+    };
+
+    if(wbPlaylist.playing){
+      const activeSteps = getEnabledPlaylistSteps();
+      if(activeSteps.length >= 1){
+        const curKey = detectActivePreset();
+        const foundIdx = activeSteps.findIndex(s => s.key === curKey);
+        applySlideAtIndex(foundIdx >= 0 ? foundIdx : 0, false);
+      } else {
+        wbPlaylist.playing = false;
+      }
+    }
+    syncAutoplayUI();
+
+    const playlistTimer = setInterval(() => {
+      if(!wbPlaylist.playing || document.hidden || !shellEl.isConnected) return;
+      const activeSteps = getEnabledPlaylistSteps();
+      if(!activeSteps.length){
+        wbPlaylist.playing = false;
+        savePlaylist();
+        syncAutoplayUI();
+        return;
+      }
+      if(playlistIdx >= activeSteps.length) playlistIdx = 0;
+      const curStep = activeSteps[playlistIdx];
+      const durMs = Math.max(2000, (Number(curStep.seconds) || 5) * 1000);
+      const elapsed = performance.now() - slideStartedAt;
+      const pct = Math.min(100, Math.max(0, Math.round((elapsed / durMs) * 100)));
+      const remain = Math.max(1, Math.ceil((durMs - elapsed) / 1000));
+      if(plFillEl) plFillEl.className = `w-pct-${pct}`;
+      syncAutoplayUI(remain);
+      if(elapsed >= durMs){
+        applySlideAtIndex(playlistIdx + 1, true);
+      }
+    }, 250);
+
+    autoplayBtn?.addEventListener('click', () => {
+      const activeSteps = getEnabledPlaylistSteps();
+      if(!wbPlaylist.playing && activeSteps.length < 2){
+        toast('กรุณาติ๊กเลือกอย่างน้อย 2 หน้าในเมนู "⏱ ตั้งเวลาสลับ"', true);
+        $('#wb-playlist-popover')?.classList.remove('hidden');
+        return;
+      }
+      wbPlaylist.playing = !wbPlaylist.playing;
+      savePlaylist();
+      if(wbPlaylist.playing){
+        const curKey = detectActivePreset();
+        const foundIdx = activeSteps.findIndex(s => s.key === curKey);
+        applySlideAtIndex(foundIdx >= 0 ? foundIdx : 0, true);
+      }
+      syncAutoplayUI();
+    });
+
+    const plBtn = $('#wb-playlist-btn');
+    const plPopover = $('#wb-playlist-popover');
+    const alignPopoverInView = (btnEl, popEl) => {
+      if(!btnEl || !popEl) return;
+      const shellRect = shellEl.getBoundingClientRect();
+      const btnRect = btnEl.getBoundingClientRect();
+      const spaceFromShellLeft = btnRect.right - shellRect.left;
+      popEl.classList.toggle('align-left', spaceFromShellLeft < 390);
+    };
+    plBtn?.addEventListener('click', e => {
+      e.stopPropagation();
+      $('#wb-widget-popover')?.classList.add('hidden');
+      alignPopoverInView(plBtn, plPopover);
+      plPopover?.classList.toggle('hidden');
+    });
+
+    shellEl.querySelectorAll('[data-pl-chk]').forEach(chk => {
+      chk.addEventListener('change', () => {
+        const st = wbPlaylist.steps.find(x => x.key === chk.dataset.plChk);
+        if(!st) return;
+        st.enabled = chk.checked;
+        if(getEnabledPlaylistSteps().length === 0){
+          st.enabled = true;
+          chk.checked = true;
+          toast('ต้องเปิดไว้อย่างน้อย 1 หน้าในรายการสลับอัตโนมัติ', true);
+          return;
+        }
+        savePlaylist();
+        slideStartedAt = performance.now();
+      });
+    });
+
+    shellEl.querySelectorAll('[data-pl-sec]').forEach(inp => {
+      inp.addEventListener('change', () => {
+        const st = wbPlaylist.steps.find(x => x.key === inp.dataset.plSec);
+        if(!st) return;
+        const val = Math.max(2, Math.min(300, parseInt(inp.value, 10) || st.seconds));
+        inp.value = String(val);
+        st.seconds = val;
+        savePlaylist();
+      });
+    });
+
     // Scene Presets & Custom Widget Popover Wiring
     shellEl.querySelectorAll('[data-wb-preset]').forEach(btn => {
       btn.addEventListener('click', () => {
         const p = scenePresets[btn.dataset.wbPreset];
         if(!p) return;
+        if(wbPlaylist.playing){
+          wbPlaylist.playing = false;
+          savePlaylist();
+          syncAutoplayUI();
+        }
         wbWidgets = { ...wbWidgets, ...p };
         saveWidgets();
         renderWallboardData(currentData, true);
@@ -819,11 +1086,16 @@
     const popoverEl = $('#wb-widget-popover');
     pickerBtn?.addEventListener('click', e => {
       e.stopPropagation();
+      plPopover?.classList.add('hidden');
+      alignPopoverInView(pickerBtn, popoverEl);
       popoverEl?.classList.toggle('hidden');
     });
     const onDocClick = e => {
       if(popoverEl && !popoverEl.classList.contains('hidden') && !e.target.closest('#wb-picker-wrap')){
         popoverEl.classList.add('hidden');
+      }
+      if(plPopover && !plPopover.classList.contains('hidden') && !e.target.closest('#wb-playlist-wrap')){
+        plPopover.classList.add('hidden');
       }
     };
     document.addEventListener('click', onDocClick);
@@ -837,6 +1109,11 @@
           chk.checked = true;
           toast('ต้องเปิดแสดงผลอย่างน้อย 1 ส่วนบนหน้าจอ LIVE', true);
           return;
+        }
+        if(wbPlaylist.playing && key !== 'celebrate'){
+          wbPlaylist.playing = false;
+          savePlaylist();
+          syncAutoplayUI();
         }
         saveWidgets();
         renderWallboardData(currentData, true);
@@ -887,18 +1164,44 @@
       renderWallboardData(currentData, true);
     });
 
-    $('#wb-test-alert-btn')?.addEventListener('click', () => {
+    const triggerDemoCelebration = () => {
       if(soundOn) playBroadcastChime();
-      const sample = currentData.recent_feed?.[0] || {
+      const topP = currentData.top_provinces?.[0];
+      const sampleFeed = currentData.recent_feed?.[0];
+      const targetProv = topP?.province || sampleFeed?.province || 'ปัตตานี';
+      const demoDelta = sampleFeed?.amount_satang || 100000;
+      const sample = sampleFeed || {
         donor_short: 'คุณอับดุลเลาะห์ มี.',
-        province: 'ปัตตานี',
+        province: targetProv,
         campaign_name: currentData.selected_campaign?.name || 'โครงการระดมทุน',
-        amount_satang: 100000
+        amount_satang: demoDelta
       };
-      if(sample.province) pulseProvince = sample.province;
-      showCelebration(sample);
-      renderWallboardData(currentData, true);
-    });
+      pulseProvince = targetProv;
+      const realTotal = Number(currentData.confirmed_satang || 0);
+      const realProvAmt = Number((currentData.province_amounts || {})[targetProv] || demoDelta);
+      activeProvHits.set(targetProv, {
+        deltaSatang: demoDelta,
+        rankImprovedTo: 0,
+        expiresAt: Date.now() + 6000
+      });
+      displayedSatang = Math.max(0, realTotal - demoDelta);
+      pendingProvRolls = [{
+        province: targetProv,
+        fromSatang: Math.max(0, realProvAmt - demoDelta),
+        toSatang: realProvAmt
+      }];
+      showCelebration({ ...sample, province: targetProv, amount_satang: demoDelta });
+      renderWallboardData(currentData, false);
+    };
+
+    $('#wb-test-alert-btn')?.addEventListener('click', triggerDemoCelebration);
+    const onKeyShortcut = e => {
+      if(e.shiftKey && (e.key === 'T' || e.key === 't') && !['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName || '')){
+        e.preventDefault();
+        triggerDemoCelebration();
+      }
+    };
+    window.addEventListener('keydown', onKeyShortcut);
 
     // Fullscreen + Screen Wake Lock + Idle Control Dimming
     let idleTimer = null;
@@ -954,12 +1257,15 @@
     wbCleanupFn = () => {
       clearInterval(clockTimer);
       clearInterval(pollTimer);
+      clearInterval(playlistTimer);
       if(celebrateTimer) clearTimeout(celebrateTimer);
+      if(bumpTimer) clearTimeout(bumpTimer);
       if(idleTimer) clearTimeout(idleTimer);
       if(animFrame) cancelAnimationFrame(animFrame);
       document.removeEventListener('visibilitychange', onVisChange);
       document.removeEventListener('fullscreenchange', syncFsButton);
       document.removeEventListener('click', onDocClick);
+      window.removeEventListener('keydown', onKeyShortcut);
       if(wakeLockSentinel){
         wakeLockSentinel.release().catch(() => {});
         wakeLockSentinel = null;
