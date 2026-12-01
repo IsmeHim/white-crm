@@ -207,13 +207,13 @@
       if(!wbAudioCtx) wbAudioCtx = new Ctx();
       if(wbAudioCtx.state === 'suspended') wbAudioCtx.resume();
       const now = wbAudioCtx.currentTime;
-      [[587.33, 0, 0.3], [880.0, 0.12, 0.48]].forEach(([freq, offset, dur]) => {
+      [[587.33, 0, 0.38], [880.0, 0.14, 0.65]].forEach(([freq, offset, dur]) => {
         const osc = wbAudioCtx.createOscillator();
         const gain = wbAudioCtx.createGain();
-        osc.type = 'sine';
+        osc.type = 'triangle';
         osc.frequency.setValueAtTime(freq, now + offset);
         gain.gain.setValueAtTime(0.001, now + offset);
-        gain.gain.exponentialRampToValueAtTime(0.11, now + offset + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.18, now + offset + 0.03);
         gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + dur);
         osc.connect(gain);
         gain.connect(wbAudioCtx.destination);
@@ -243,7 +243,7 @@
 
     const scenePresets = {
       all:     { hero:true,  goal:true,  kpis:true,  map:true,  ranking:true,  feed:true  },
-      hero:    { hero:true,  goal:true,  kpis:false, map:false, ranking:false, feed:false },
+      hero:    { hero:true,  goal:true,  kpis:true,  map:false, ranking:false, feed:false },
       ranking: { hero:false, goal:false, kpis:false, map:false, ranking:true,  feed:false },
       map:     { hero:false, goal:false, kpis:false, map:true,  ranking:false, feed:false },
       geo:     { hero:false, goal:false, kpis:false, map:true,  ranking:true,  feed:false },
@@ -288,17 +288,13 @@
     let currentData = initialData;
     let displayedSatang = Number(initialData.confirmed_satang || 0);
     let animFrame = null;
-    let bumpTimer = null;
     let seenIds = new Set((initialData.recent_feed || []).map(x => x.id));
     let highlightedIds = new Set();
     let pulseProvince = (initialData.recent_feed || []).find(x => x.province)?.province || (initialData.top_provinces?.[0]?.province || '');
     let celebrateTimer = null;
     let wakeLockSentinel = null;
-
-    let prevProvAmounts = { ...(initialData.province_amounts || {}) };
-    let prevProvRanks = {};
-    (initialData.top_provinces || []).forEach((p, idx) => { prevProvRanks[p.province] = idx + 1; });
-    const activeProvHits = new Map();
+    let isMapDragging = false;
+    let isSceneTransitioning = false;
 
     const geoProvLookup = {};
     if(thGeo?.provinces){ thGeo.provinces.forEach(gp => { geoProvLookup[gp.th] = gp; }); }
@@ -309,10 +305,10 @@
 
       <div class="wb-topbar">
         <div class="wb-brand">
-          <span class="wb-live-pill"><i class="wb-live-dot"></i> LIVE FUNDRAISING</span>
+          <span class="wb-live-pill"><i class="wb-live-dot"></i> LIVE</span>
           <div>
             <div class="wb-brand-title">WHITE CHANNEL · จอสดรายงานยอดระดมทุน</div>
-            <div class="wb-brand-sub">เลือกฉากออกจอทีวีสดได้อิสระ · อัปเดตอัตโนมัติทุก 5 วินาที</div>
+            <div class="wb-brand-sub">อัปเดตข้อมูลอัตโนมัติทุก 5 วินาที</div>
           </div>
           <div class="wb-clock" id="wb-clock">--:--:-- น.</div>
         </div>
@@ -325,7 +321,7 @@
           </div>
           <button type="button" class="wb-ctrl-btn ${soundOn?'active':''}" id="wb-sound-btn" title="เปิด/ปิดเสียงกระดิ่งเมื่อมียอดบริจาคใหม่">${soundOn?'🔔 เสียงเปิด':'🔕 ปิดเสียง'}</button>
           <button type="button" class="wb-ctrl-btn ${strictPrivacy?'active':''}" id="wb-privacy-btn" title="สลับโหมดซ่อนชื่อผู้บริจาคทั้งหมดบนหน้าจอ">${strictPrivacy?'👁 ซ่อนชื่อทั้งหมด':'👁 แสดงชื่อย่อ'}</button>
-          <button type="button" class="wb-ctrl-btn" id="wb-test-alert-btn" title="ทดสอบเสียงกระดิ่งและแบนเนอร์ฉลองยอดใหม่ก่อนออกอากาศ">✦ ทดสอบ</button>
+          <button type="button" class="wb-ctrl-btn" id="wb-test-alert-btn" title="ทดสอบเสียงกระดิ่งและแบนเนอร์ฉลองยอดใหม่">✦ ทดสอบ</button>
           <button type="button" class="wb-ctrl-btn fullscreen-btn" id="wb-fullscreen-btn">⛶ เต็มจอทีวี</button>
         </div>
       </div>
@@ -358,7 +354,7 @@
             <button type="button" class="wb-ctrl-btn" id="wb-picker-btn">🎛 ผสมส่วนเอง ▾</button>
             <div class="wb-widget-popover hidden" id="wb-widget-popover">
               <div class="wb-popover-title"><span>เลือกส่วนที่ต้องการให้ออกจอ LIVE</span><small class="muted">เลือกผสมได้</small></div>
-              <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="hero"> <span>💰 ยอดบริจาคหลัก (ตัวเลขใหญ่)</span></label>
+              <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="hero"> <span>💰 ยอดบริจาคหลัก</span></label>
               <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="goal"> <span>🎯 หลอดความคืบหน้าเป้าหมาย</span></label>
               <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="kpis"> <span>📊 การ์ดสถิติย่อย 4 ช่อง</span></label>
               <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="map"> <span>🗺️ แผนที่ประเทศไทย 77 จังหวัด</span></label>
@@ -393,63 +389,103 @@
     updateClock();
     const clockTimer = setInterval(updateClock, 1000);
 
-    const animateCounterTo = (targetSatang, provRolls = []) => {
-      if(animFrame) cancelAnimationFrame(animFrame);
-      const heroAmtEl = $('#wb-hero-amount');
-      const soloAmtEl = $('#wb-solo-total-amount');
-      const soloBoxEl = $('#wb-solo-total-box');
-      const startVal = displayedSatang;
-      const diff = targetSatang - startVal;
+    const activeRollTimers = new WeakMap();
+    const spawnDeltaPop = (boxEl, deltaSatang) => {
+      if(!boxEl || !(deltaSatang > 0)) return;
+      boxEl.querySelectorAll('.wb-delta-pop').forEach(n => n.remove());
+      const badge = document.createElement('span');
+      badge.className = 'wb-delta-pop';
+      badge.textContent = `+${money(deltaSatang)}`;
+      boxEl.appendChild(badge);
+      setTimeout(() => badge.remove(), 1800);
+    };
 
-      if(diff !== 0 || provRolls.length > 0){
-        heroAmtEl?.classList.add('is-bumping');
-        soloBoxEl?.classList.add('is-bumping');
-        if(bumpTimer) clearTimeout(bumpTimer);
-        bumpTimer = setTimeout(() => {
-          $('#wb-hero-amount')?.classList.remove('is-bumping');
-          $('#wb-solo-total-box')?.classList.remove('is-bumping');
-        }, 1600);
+    const pulseBoxEl = (boxEl) => {
+      if(!boxEl) return;
+      boxEl.classList.remove('is-pulsing');
+      void boxEl.offsetWidth;
+      boxEl.classList.add('is-pulsing');
+      setTimeout(() => boxEl.classList.remove('is-pulsing'), 1400);
+    };
+
+    const rollMoneyElement = (el, fromSatang, toSatang, opts = {}) => {
+      if(!el) return;
+      const prefix = opts.prefix || '';
+      const duration = opts.duration || 1150;
+      const boxEl = opts.boxEl || el.closest('.wb-hero-amount-wrap, .wb-ranking-solo-total, .wb-solo-prov-card, .wb-top-prov-row, .wb-kpi-box');
+      const prevFrame = activeRollTimers.get(el);
+      if(prevFrame) cancelAnimationFrame(prevFrame);
+
+      const startVal = Math.max(0, Math.round(fromSatang));
+      const endVal = Math.max(0, Math.round(toSatang));
+      const diff = endVal - startVal;
+
+      if(opts.pulse && boxEl){
+        pulseBoxEl(boxEl);
+        if(opts.deltaSatang > 0) spawnDeltaPop(boxEl, opts.deltaSatang);
       }
 
-      if(diff === 0 && !provRolls.length){
-        if(heroAmtEl) heroAmtEl.textContent = money(targetSatang);
-        if(soloAmtEl) soloAmtEl.textContent = money(targetSatang);
+      if(diff === 0){
+        el.classList.remove('wb-num-rolling');
+        el.textContent = prefix + money(endVal);
         return;
       }
 
+      el.classList.add('wb-num-rolling');
       const startTime = performance.now();
-      const duration = 750;
+
       const step = (ts) => {
+        if(!el.isConnected) return;
         const t = Math.min(1, (ts - startTime) / duration);
         const eased = 1 - Math.pow(1 - t, 3);
         const cur = Math.round(startVal + diff * eased);
-        displayedSatang = cur;
-        const hEl = $('#wb-hero-amount');
-        const sEl = $('#wb-solo-total-amount');
-        if(hEl) hEl.textContent = money(cur);
-        if(sEl) sEl.textContent = money(cur);
-
-        provRolls.forEach(({ province, fromSatang, toSatang }) => {
-          const pCur = Math.round(fromSatang + (toSatang - fromSatang) * eased);
-          shellEl.querySelectorAll(`[data-wb-prov-amt="${CSS.escape(province)}"]`).forEach(el => {
-            el.textContent = money(pCur);
-          });
-        });
+        if(opts.trackHero) displayedSatang = cur;
 
         if(t < 1){
-          animFrame = requestAnimationFrame(step);
+          el.textContent = prefix + money(cur);
+          activeRollTimers.set(el, requestAnimationFrame(step));
         } else {
-          displayedSatang = targetSatang;
-          if(hEl) hEl.textContent = money(targetSatang);
-          if(sEl) sEl.textContent = money(targetSatang);
-          provRolls.forEach(({ province, toSatang }) => {
-            shellEl.querySelectorAll(`[data-wb-prov-amt="${CSS.escape(province)}"]`).forEach(el => {
-              el.textContent = money(toSatang);
-            });
-          });
+          if(opts.trackHero) displayedSatang = endVal;
+          el.classList.remove('wb-num-rolling');
+          el.textContent = prefix + money(endVal);
+          activeRollTimers.delete(el);
         }
       };
-      animFrame = requestAnimationFrame(step);
+      activeRollTimers.set(el, requestAnimationFrame(step));
+    };
+
+    const triggerMoneyInAnimation = (deltaSatang, provinceName = '') => {
+      const delta = Math.max(100, Number(deltaSatang || 0));
+      const totalConfirmed = Number(currentData.confirmed_satang || 0);
+      const fromTotal = Math.max(0, totalConfirmed - delta);
+
+      const heroEl = $('#wb-hero-amount');
+      if(heroEl){
+        rollMoneyElement(heroEl, fromTotal, totalConfirmed, { pulse: true, deltaSatang: delta, duration: 1200, trackHero: true });
+      }
+      const soloTotalEl = $('#wb-solo-total-amount');
+      if(soloTotalEl){
+        rollMoneyElement(soloTotalEl, fromTotal, totalConfirmed, { pulse: true, deltaSatang: delta, duration: 1200 });
+      }
+      const kpiTodayEl = $('#wb-kpi-today-amount');
+      if(kpiTodayEl){
+        const todayTot = Number(currentData.today_confirmed_satang || 0);
+        rollMoneyElement(kpiTodayEl, Math.max(0, todayTot - delta), todayTot, { pulse: true, deltaSatang: delta, duration: 1150 });
+      }
+      if(provinceName){
+        shellEl.querySelectorAll('[data-wb-prov-amt]').forEach(pEl => {
+          if(pEl.dataset.wbProvAmt === provinceName){
+            const pTarget = Number((currentData.province_amounts || {})[provinceName] || delta);
+            const pFrom = Math.max(0, pTarget - delta);
+            rollMoneyElement(pEl, pFrom, pTarget, { pulse: true, deltaSatang: delta, duration: 1200 });
+          }
+        });
+        const hoverPillStrong = $('#wb-map-hover-pill strong');
+        if(hoverPillStrong && (wbHoveredProv || pulseProvince) === provinceName){
+          const pTarget = Number((currentData.province_amounts || {})[provinceName] || delta);
+          rollMoneyElement(hoverPillStrong, Math.max(0, pTarget - delta), pTarget, { duration: 1150 });
+        }
+      }
     };
 
     const showCelebration = (item) => {
@@ -457,11 +493,16 @@
       const slot = $('#wb-celebrate-slot');
       if(!slot || !item) return;
       const who = strictPrivacy ? 'ผู้มีจิตศรัทธา' : (item.donor_short || 'ผู้มีจิตศรัทธา');
-      const provTxt = item.province ? ` · จ.${item.province}` : '';
+      const provTxt = item.province ? ` (จ.${item.province})` : '';
+      const amt = Number(item.amount_satang || 0);
       slot.className = 'wb-celebrate';
-      slot.innerHTML = `<div class="wb-celebrate-main"><span class="wb-celebrate-badge">รายการใหม่</span> <strong>${esc(who + provTxt)}</strong> <span class="muted">${esc(item.campaign_name || '')}</span></div><span class="wb-celebrate-amt">+${esc(money(item.amount_satang))}</span>`;
+      slot.innerHTML = `<div class="wb-celebrate-main"><span>🎉 ยอดร่วมบุญใหม่!</span> <strong>${esc(who + provTxt)}</strong> <span>ร่วมบริจาคใน ${esc(item.campaign_name || '')}</span></div><span class="wb-celebrate-amt" id="wb-celebrate-amt">+${esc(money(amt))}</span>`;
+      const celAmtEl = $('#wb-celebrate-amt');
+      if(celAmtEl && amt > 0){
+        rollMoneyElement(celAmtEl, 0, amt, { prefix: '+', duration: 950 });
+      }
       if(celebrateTimer) clearTimeout(celebrateTimer);
-      celebrateTimer = setTimeout(() => { slot.className = 'hidden'; }, 6000);
+      celebrateTimer = setTimeout(() => { slot.className = 'hidden'; }, 7500);
     };
 
     const [baseMapX, baseMapY, baseMapW, baseMapH] = thGeo?.viewBox || [0, 0, 608, 1080];
@@ -472,7 +513,7 @@
       if(!thGeo?.provinces?.length) return '<div class="muted mini">กำลังเตรียมแผนที่…</div>';
       const provAmts = data.province_amounts || {};
       const maxAmt = Math.max(1, ...Object.values(provAmts).map(v => Number(v) || 0));
-      const vb = isTall ? wbMapCam : { x: baseMapX, y: baseMapY, w: baseMapW, h: baseMapH };
+      const vb = wbMapCam;
       const paths = thGeo.provinces.map(gp => {
         const amt = Number(provAmts[gp.th] || 0);
         let cls = '';
@@ -480,7 +521,8 @@
           const r = Math.sqrt(amt / maxAmt);
           cls = r >= 0.8 ? 'w-h4' : r >= 0.55 ? 'w-h3' : r >= 0.3 ? 'w-h2' : 'w-h1';
         }
-        return `<path class="wb-prov-path ${cls}" data-wb-prov="${esc(gp.th)}" d="${gp.d}"><title>จ.${esc(gp.th)} — ${amt > 0 ? money(amt) : '฿0.00'}</title></path>`;
+        const pCls = gp.th === pulseProvince ? 'is-pulse-prov' : '';
+        return `<path class="wb-prov-path ${cls} ${pCls}" data-wb-prov="${esc(gp.th)}" d="${gp.d}"><title>จ.${esc(gp.th)} — ${amt > 0 ? money(amt) : '฿0.00'}</title></path>`;
       }).join('');
 
       const placedLbls = [];
@@ -508,53 +550,42 @@
         const anchor = targetGp.cx >= 290 ? 'start' : 'end';
         pulseSvg = `<g>
           <circle class="wb-pulse-ring" cx="${targetGp.cx}" cy="${targetGp.cy}" r="30"></circle>
+          <circle class="wb-pulse-ring ring-2" cx="${targetGp.cx}" cy="${targetGp.cy}" r="30"></circle>
           <circle class="wb-pulse-dot" cx="${targetGp.cx}" cy="${targetGp.cy}" r="8.5"></circle>
           <text class="wb-map-label pulse-lbl" x="${lx}" y="${targetGp.cy + 6}" text-anchor="${anchor}">${esc(pulseProvince)}</text>
         </g>`;
       }
 
-      const controlsHtml = isTall ? `<div class="wb-map-controls">
+      const controlsHtml = `<div class="wb-map-controls">
           <button type="button" class="wb-map-zoom-btn" id="wb-map-zin" title="ซูมเข้า (+)">＋</button>
           <button type="button" class="wb-map-zoom-btn" id="wb-map-zout" title="ซูมออก (−)">−</button>
           <button type="button" class="wb-map-zoom-btn" id="wb-map-zreset" title="รีเซ็ตมุมมองแผนที่">⟲</button>
-        </div>` : '';
+        </div>`;
 
       const inspectTarget = wbHoveredProv || pulseProvince || (data.top_provinces?.[0]?.province || '');
       const inspectAmt = inspectTarget ? Number(provAmts[inspectTarget] || 0) : 0;
-      const hoverPillHtml = (isTall && inspectTarget)
-        ? `<div class="wb-map-hover-pill" id="wb-map-hover-pill"><span>📍 จังหวัด${esc(inspectTarget)}</span><strong>${esc(money(inspectAmt))}</strong></div>`
+      const hoverPillHtml = inspectTarget
+        ? `<div class="wb-map-hover-pill" id="wb-map-hover-pill"><span>📍 จ.${esc(inspectTarget)}</span><strong>${esc(money(inspectAmt))}</strong></div>`
         : '';
 
       return `${controlsHtml}<svg class="wb-map-svg" id="wb-live-svg" viewBox="${vb.x.toFixed(1)} ${vb.y.toFixed(1)} ${vb.w.toFixed(1)} ${vb.h.toFixed(1)}" aria-hidden="true"><g>${paths}</g>${topPins}${pulseSvg}</svg>${hoverPillHtml}`;
     };
 
     const buildMapFooterHtml = (activeCnt) => `<div class="wb-map-footer">
-      <span>ร่วมบริจาคแล้ว <strong>${num(activeCnt)}</strong> จาก 77 จังหวัด</span>
+      <span>ร่วมบริจาคแล้ว <strong>${num(activeCnt)} / 77</strong> จังหวัด</span>
       <span class="wb-legend-scale">น้อย <i class="wb-swatch s0"></i><i class="wb-swatch s1"></i><i class="wb-swatch s2"></i><i class="wb-swatch s3"></i><i class="wb-swatch s4"></i> มาก</span>
     </div>`;
-
-    const getActiveHit = (provName) => {
-      const h = activeProvHits.get(provName);
-      if(!h) return null;
-      if(Date.now() > h.expiresAt){
-        activeProvHits.delete(provName);
-        return null;
-      }
-      return h;
-    };
 
     const buildCompactRankingHtml = (data, limit = 5) => {
       const tp = (data.top_provinces || []).slice(0, limit);
       if(!tp.length) return '<div class="muted mini">ยังไม่มีข้อมูลจังหวัดในช่วงนี้</div>';
       return tp.map((p, i) => {
         const mCls = i === 0 ? 'm-1' : i === 1 ? 'm-2' : i === 2 ? 'm-3' : '';
-        const hit = getActiveHit(p.province);
-        return `<div class="wb-top-prov-row ${hit ? 'is-hit' : ''}" data-wb-prov-card="${esc(p.province)}">
+        return `<div class="wb-top-prov-row">
           <div class="wb-top-prov-left">
             <span class="wb-prov-medal ${mCls}">#${i + 1}</span>
             <span class="wb-prov-name">จ.${esc(p.province)}</span>
-            <span class="wb-prov-donors">${num(p.donor_count)} ท่าน</span>
-            ${hit && hit.deltaSatang > 0 ? `<span class="wb-delta-pill">+${esc(money(hit.deltaSatang))}</span>` : ''}
+            <span class="wb-prov-donors">(${num(p.donor_count)} ท่าน)</span>
           </div>
           <strong data-wb-prov-amt="${esc(p.province)}">${esc(money(p.amount_satang))}</strong>
         </div>`;
@@ -568,24 +599,13 @@
       const cardsHtml = tp.length ? `<div class="${isSoloScreen ? 'wb-solo-prov-grid' : 'wb-top-prov-list'}">${tp.map((p, i) => {
         const mCls = i === 0 ? 'm-1' : i === 1 ? 'm-2' : i === 2 ? 'm-3' : '';
         const pct = Math.min(100, Math.max(2, Math.round(((Number(p.amount_satang) || 0) / maxP) * 100)));
-        const hit = getActiveHit(p.province);
-        const clsList = [
-          'wb-solo-prov-card',
-          i === 0 ? 'podium-1' : '',
-          hit ? 'is-hit' : '',
-          hit && hit.rankImprovedTo ? 'is-rank-up' : ''
-        ].filter(Boolean).join(' ');
-        return `<div class="${clsList}" data-wb-prov-card="${esc(p.province)}">
+        return `<div class="wb-solo-prov-card ${i === 0 ? 'podium-1' : ''}">
           <div class="wb-solo-prov-top">
             <div class="wb-solo-prov-name">
               <span class="wb-prov-medal ${mCls}">#${i + 1}</span>
               <span>จ.${esc(p.province)}</span>
-              ${hit && hit.rankImprovedTo ? `<span class="wb-rankup-pill">ขึ้นอันดับ #${hit.rankImprovedTo}</span>` : ''}
             </div>
-            <div class="wb-solo-prov-right">
-              ${hit && hit.deltaSatang > 0 ? `<span class="wb-delta-pill">+${esc(money(hit.deltaSatang))}</span>` : ''}
-              <span class="wb-solo-prov-amt" data-wb-prov-amt="${esc(p.province)}">${esc(money(p.amount_satang))}</span>
-            </div>
+            <span class="wb-solo-prov-amt" data-wb-prov-amt="${esc(p.province)}">${esc(money(p.amount_satang))}</span>
           </div>
           <div class="progress-line wb-prov-bar"><div class="w-pct-${pct}"></div></div>
           <div class="wb-solo-prov-meta">
@@ -601,7 +621,7 @@
             <h2 class="wb-ranking-solo-title">🏆 อันดับจังหวัดที่ร่วมบริจาคสูงสุด</h2>
             <div class="wb-ranking-solo-sub">${esc(sel.name)} · ${wbScope === 'today' ? `ยอดประจำวันที่ ${esc(data.today_date)}` : 'ยอดสะสมที่ยืนยันแล้ว'}</div>
           </div>
-          ${!wbWidgets.hero ? `<div class="wb-ranking-solo-total" id="wb-solo-total-box"><span>ยอดบริจาครวม</span><strong id="wb-solo-total-amount">${esc(money(displayedSatang))}</strong></div>` : ''}
+          ${!wbWidgets.hero ? `<div class="wb-ranking-solo-total"><span>ยอดบริจาครวม</span><strong id="wb-solo-total-amount">${esc(money(data.confirmed_satang || 0))}</strong></div>` : ''}
         </div>
         ${cardsHtml}
       </section>`;
@@ -630,11 +650,11 @@
         campSelectEl.innerHTML = opts.join('');
       }
 
-      if(!dynGridEl) return;
+      if(!dynGridEl || isMapDragging) return;
+      const prevFeedScroll = $('#wb-feed-scroll-box')?.scrollTop || 0;
 
       const sel = data.selected_campaign || { name: 'รวมทุกโครงการระดมทุน', goal_satang: 0 };
       const hasHeroCard = wbWidgets.hero || wbWidgets.goal || wbWidgets.kpis;
-      // Split map & ranking into separate side-by-side cards if neither hero nor feed is shown!
       const splitGeoCards = (!hasHeroCard && !wbWidgets.feed && wbWidgets.map && wbWidgets.ranking);
 
       const panels = [];
@@ -649,25 +669,26 @@
             const rawPct = data.goal_pct ?? Math.round((confirmed / goal) * 1000) / 10;
             const clampPct = Math.min(100, Math.max(0, Math.round(confirmed / goal * 100)));
             const reached = confirmed >= goal;
+            const initBarPct = isInitial ? 0 : clampPct;
             goalHtml = `<div class="wb-goal-section">
               <div class="wb-goal-top">
                 <div class="wb-goal-pct">${num(rawPct)}% <small>ของเป้าหมายโครงการ</small></div>
                 <div class="wb-goal-target">เป้าหมาย ${esc(money(goal))}</div>
               </div>
-              <div class="progress-line wb-mega-bar"><div class="w-pct-${clampPct}"></div></div>
+              <div class="progress-line wb-mega-bar"><div class="w-pct-${initBarPct}" data-wb-bar-pct="${clampPct}"></div></div>
               <div class="wb-goal-foot">
-                <span>${reached ? 'อัลฮัมดุลิลลาฮ์ บรรลุเป้าหมายโครงการแล้ว' : `ยังขาดอีก ${money(data.remaining_satang || 0)} จะครบเป้าหมาย`}</span>
-                ${reached ? '<span class="wb-goal-badge">🎉 ทะลุเป้าหมาย 100%!</span>' : `<span>ยืนยันแล้ว ${num(data.confirmed_count || 0)} รายการ</span>`}
+                <span>${reached ? 'บรรลุเป้าหมายโครงการแล้ว' : `อีก ${money(data.remaining_satang || 0)} ครบเป้าหมาย`}</span>
+                ${reached ? '<span class="wb-goal-badge">🎉 ครบ 100%!</span>' : `<span>ยืนยันแล้ว ${num(data.confirmed_count || 0)} รายการ</span>`}
               </div>
             </div>`;
           } else {
             goalHtml = `<div class="wb-goal-section">
               <div class="wb-goal-top">
                 <div class="wb-goal-pct">${num(data.confirmed_count || 0)} <small>รายการร่วมบริจาคที่ยืนยันแล้ว</small></div>
-                <div class="wb-goal-target">โครงการเปิดรับบริจาคไม่จำกัดเป้าหมาย</div>
+                <div class="wb-goal-target">เปิดรับบริจาคไม่จำกัดเป้าหมาย</div>
               </div>
               <div class="progress-line wb-mega-bar"><div class="w-pct-100"></div></div>
-              <div class="wb-goal-foot"><span>ผู้ร่วมบุญสะสม ${num(data.unique_donors || 0)} ท่าน</span><span>เฉลี่ย ${money(data.avg_satang || 0)} ต่อรายการ</span></div>
+              <div class="wb-goal-foot"><span>ผู้ร่วมบุญ ${num(data.unique_donors || 0)} ท่าน</span><span>เฉลี่ย ${money(data.avg_satang || 0)} ต่อรายการ</span></div>
             </div>`;
           }
         }
@@ -675,8 +696,8 @@
         const kpiHtml = wbWidgets.kpis ? `<div class="wb-kpi-grid">
           <div class="wb-kpi-box">
             <div class="wb-kpi-label">ยอดยืนยันวันนี้ (${esc(data.today_date)})</div>
-            <div class="wb-kpi-val gold">${esc(money(data.today_confirmed_satang || 0))}</div>
-            <div class="wb-kpi-sub">${num(data.today_confirmed_count || 0)} รายการในวันนี้</div>
+            <div class="wb-kpi-val gold" id="wb-kpi-today-amount">${esc(money(data.today_confirmed_satang || 0))}</div>
+            <div class="wb-kpi-sub">${num(data.today_confirmed_count || 0)} รายการวันนี้</div>
           </div>
           <div class="wb-kpi-box">
             <div class="wb-kpi-label">ผู้มีจิตศรัทธาร่วมบริจาค</div>
@@ -686,12 +707,12 @@
           <div class="wb-kpi-box">
             <div class="wb-kpi-label">ค่าเฉลี่ยต่อรายการ</div>
             <div class="wb-kpi-val">${esc(money(data.avg_satang || 0))}</div>
-            <div class="wb-kpi-sub">คำนวณจากยอดที่ยืนยันแล้ว</div>
+            <div class="wb-kpi-sub">จากยอดที่ยืนยันแล้ว</div>
           </div>
           <div class="wb-kpi-box">
             <div class="wb-kpi-label">คิวรอการเงินตรวจสอบ</div>
             <div class="wb-kpi-val">${num(data.pending_count || 0)} รายการ</div>
-            <div class="wb-kpi-sub">มูลค่ารอตรวจ ${esc(money(data.pending_satang || 0))}</div>
+            <div class="wb-kpi-sub">รอตรวจ ${esc(money(data.pending_satang || 0))}</div>
           </div>
         </div>` : '';
 
@@ -699,11 +720,11 @@
           <div>
             <div class="wb-camp-tag">${wbScope === 'today' ? `LIVE TODAY · ประจำวันที่ ${esc(data.today_date)}` : 'CAMPAIGN LIVE FUNDRAISING'}</div>
             <h2 class="wb-camp-name">${esc(sel.name)}</h2>
-            ${wbWidgets.hero ? `<div class="wb-hero-amount-wrap">
-              <div class="wb-hero-caption">${wbScope === 'today' ? 'ยอดบริจาคที่ยืนยันแล้วเฉพาะวันนี้' : 'ยอดบริจาคสะสมที่ยืนยันแล้ว'}</div>
-              <div class="wb-hero-amount" id="wb-hero-amount">${esc(money(displayedSatang))}</div>
-            </div>` : ''}
           </div>
+          ${wbWidgets.hero ? `<div class="wb-hero-amount-wrap">
+            <div class="wb-hero-caption">${wbScope === 'today' ? 'ยอดบริจาคที่ยืนยันแล้วเฉพาะวันนี้' : 'ยอดบริจาคสะสมที่ยืนยันแล้ว'}</div>
+            <div class="wb-hero-amount" id="wb-hero-amount">${esc(money(displayedSatang))}</div>
+          </div>` : ''}
           ${goalHtml}
           ${kpiHtml}
         </section>`);
@@ -711,12 +732,12 @@
 
       // 2. Map & Province Leaderboard Panels
       const activeProvCnt = Object.keys(data.province_amounts || {}).length;
-      const pulseNote = pulseProvince ? `ล่าสุด: จ.${pulseProvince} · รวม ${num(activeProvCnt)} จังหวัด` : `ร่วมบุญแล้ว ${num(activeProvCnt)} จังหวัด`;
+      const pulseNote = pulseProvince ? `ล่าสุด: จ.${pulseProvince}` : `รวม ${num(activeProvCnt)} จังหวัด`;
 
       if(splitGeoCards){
         panels.push(`<section class="wb-card wb-map-card">
           <div class="wb-card-head"><h3>🗺️ แผนที่ผู้ร่วมบุญทั่วไทย (77 จังหวัด)</h3><small>${esc(pulseNote)}</small></div>
-          <div class="wb-map-box wb-map-tall" id="wb-tall-map-box">${buildMapSvgMarkup(data, true)}</div>
+          <div class="wb-map-box wb-map-tall" id="wb-interactive-map-box">${buildMapSvgMarkup(data, true)}</div>
           ${buildMapFooterHtml(activeProvCnt)}
         </section>`);
         panels.push(buildExpandedRankingCard(data, false));
@@ -724,17 +745,18 @@
         panels.push(`<section class="wb-card wb-map-card">
           <div>
             <div class="wb-card-head"><h3>🗺️ พื้นที่ผู้ร่วมบุญทั่วไทย</h3><small>${esc(pulseNote)}</small></div>
-            <div class="wb-map-box">${buildMapSvgMarkup(data, false)}</div>
+            <div class="wb-map-box" id="wb-interactive-map-box">${buildMapSvgMarkup(data, false)}</div>
+            ${buildMapFooterHtml(activeProvCnt)}
           </div>
           <div>
-            <div class="wb-card-head"><h3>🏆 อันดับจังหวัดสูงสุด</h3></div>
+            <div class="wb-card-head"><h3>🏆 อันดับจังหวัดสูงสุด (Top 5)</h3></div>
             <div class="wb-top-prov-list">${buildCompactRankingHtml(data, 5)}</div>
           </div>
         </section>`);
       } else if(wbWidgets.map){
         panels.push(`<section class="wb-card wb-map-card">
           <div class="wb-card-head"><h3>🗺️ แผนที่ผู้ร่วมบุญทั่วไทย (77 จังหวัด)</h3><small>${esc(pulseNote)}</small></div>
-          <div class="wb-map-box wb-map-tall" id="wb-tall-map-box">${buildMapSvgMarkup(data, true)}</div>
+          <div class="wb-map-box wb-map-tall" id="wb-interactive-map-box">${buildMapSvgMarkup(data, true)}</div>
           ${buildMapFooterHtml(activeProvCnt)}
         </section>`);
       } else if(wbWidgets.ranking){
@@ -758,7 +780,7 @@
                 ${item.province ? `<span class="wb-feed-prov">จ.${esc(item.province)}</span>` : ''}
                 ${item.distribution_label ? `<span class="wb-feed-dist">${esc(item.distribution_label)}</span>` : ''}
               </div>
-              <div class="wb-feed-sub">${esc(item.campaign_name)}${!strictPrivacy && item.phone_masked ? ` · <span class="wb-phone-inline">${esc(item.phone_masked)}</span>` : ''}</div>
+              <div class="wb-feed-sub">${esc(item.campaign_name)}${!strictPrivacy && item.phone_masked ? ` · ${esc(item.phone_masked)}` : ''}</div>
             </div>
             <div class="wb-feed-right">
               <strong class="wb-feed-amt">+${esc(money(item.amount_satang))}</strong>
@@ -770,20 +792,33 @@
         panels.push(`<section class="wb-card">
           <div class="wb-card-head">
             <h3>♥ รายการร่วมบริจาคล่าสุด${isSoloFeed ? ` · ${esc(sel.name)}` : ''}</h3>
-            <small>อัปเดตล่าสุด ${esc(data.server_time || '')} น.</small>
+            <small>อัปเดต ${esc(data.server_time || '')} น.</small>
           </div>
-          <div class="wb-feed-list ${isSoloFeed ? 'wb-feed-solo' : ''}">${feedHtml}</div>
+          <div class="wb-feed-list ${isSoloFeed ? 'wb-feed-solo' : ''}" id="wb-feed-scroll-box">${feedHtml}</div>
         </section>`);
       }
 
       const colCount = Math.min(3, Math.max(1, panels.length));
-      dynGridEl.className = `wb-grid cols-${colCount}`;
+      dynGridEl.className = `wb-grid cols-${colCount}${isInitial ? ' wb-enter' : ''}`;
       dynGridEl.innerHTML = panels.join('');
+      if(isInitial){
+        requestAnimationFrame(() => {
+          dynGridEl.querySelectorAll('[data-wb-bar-pct]').forEach(barEl => {
+            barEl.className = `w-pct-${barEl.dataset.wbBarPct}`;
+          });
+        });
+        setTimeout(() => dynGridEl.classList.remove('wb-enter'), 1050);
+      }
 
-      // Wire interactive zoom/pan/hover on tall map panel
-      const tallBox = $('#wb-tall-map-box');
+      const newFeedBox = $('#wb-feed-scroll-box');
+      if(newFeedBox && prevFeedScroll > 0 && !isInitial){
+        newFeedBox.scrollTop = prevFeedScroll;
+      }
+
+      // Wire interactive zoom/pan/hover on map panel
+      const mapBox = $('#wb-interactive-map-box');
       const liveSvg = $('#wb-live-svg');
-      if(tallBox && liveSvg){
+      if(mapBox && liveSvg){
         const applyWbCam = () => {
           wbMapCam.w = Math.max(baseMapW / 8, Math.min(baseMapW, wbMapCam.w));
           wbMapCam.h = wbMapCam.w * (baseMapH / baseMapW);
@@ -806,7 +841,7 @@
           wbMapCam = { x: baseMapX, y: baseMapY, w: baseMapW, h: baseMapH };
           applyWbCam();
         });
-        tallBox.addEventListener('wheel', e => {
+        mapBox.addEventListener('wheel', e => {
           e.preventDefault();
           const rect = liveSvg.getBoundingClientRect();
           const px = (e.clientX - rect.left) / Math.max(1, rect.width);
@@ -815,17 +850,18 @@
         }, { passive: false });
 
         let drag = null;
-        tallBox.addEventListener('pointerdown', e => {
+        mapBox.addEventListener('pointerdown', e => {
           if(e.target.closest('.wb-map-controls') || e.button !== 0) return;
           drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, cx: wbMapCam.x, cy: wbMapCam.y, cap: false };
         });
-        tallBox.addEventListener('pointermove', e => {
+        mapBox.addEventListener('pointermove', e => {
           if(!drag || e.pointerId !== drag.id) return;
           const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
           if(!drag.cap && (Math.abs(dx) > 4 || Math.abs(dy) > 4)){
             drag.cap = true;
-            tallBox.classList.add('dragging');
-            try{ tallBox.setPointerCapture(e.pointerId); }catch(_){}
+            isMapDragging = true;
+            mapBox.classList.add('dragging');
+            try{ mapBox.setPointerCapture(e.pointerId); }catch(_){}
           }
           if(!drag.cap) return;
           const rect = liveSvg.getBoundingClientRect();
@@ -834,38 +870,38 @@
           applyWbCam();
         });
         const stopDrag = e => {
-          if(drag?.cap){ try{ tallBox.releasePointerCapture(e.pointerId); }catch(_){} }
+          if(drag?.cap){ try{ mapBox.releasePointerCapture(e.pointerId); }catch(_){} }
           drag = null;
-          tallBox.classList.remove('dragging');
+          isMapDragging = false;
+          mapBox.classList.remove('dragging');
         };
-        tallBox.addEventListener('pointerup', stopDrag);
-        tallBox.addEventListener('pointercancel', stopDrag);
+        mapBox.addEventListener('pointerup', stopDrag);
+        mapBox.addEventListener('pointercancel', stopDrag);
 
         const hoverPill = $('#wb-map-hover-pill');
-        tallBox.querySelectorAll('[data-wb-prov]').forEach(pEl => {
-          pEl.addEventListener('mouseenter', () => {
+        mapBox.querySelectorAll('[data-wb-prov]').forEach(pEl => {
+          const updateInspect = () => {
             wbHoveredProv = pEl.dataset.wbProv;
             if(hoverPill){
               const amt = Number((data.province_amounts || {})[wbHoveredProv] || 0);
-              hoverPill.innerHTML = `<span>📍 จังหวัด${esc(wbHoveredProv)}</span><strong>${esc(money(amt))}</strong>`;
+              hoverPill.innerHTML = `<span>📍 จ.${esc(wbHoveredProv)}</span><strong>${esc(money(amt))}</strong>`;
             }
-          });
+          };
+          pEl.addEventListener('mouseenter', updateInspect);
+          pEl.addEventListener('click', updateInspect);
         });
       }
 
       if(isInitial){
-        displayedSatang = Number(data.confirmed_satang || 0);
-        const heroAmtEl = $('#wb-hero-amount');
-        const soloAmtEl = $('#wb-solo-total-amount');
-        if(heroAmtEl) heroAmtEl.textContent = money(displayedSatang);
-        if(soloAmtEl) soloAmtEl.textContent = money(displayedSatang);
-      } else {
-        animateCounterTo(Number(data.confirmed_satang || 0), pendingProvRolls);
-        pendingProvRolls = [];
+        const tot = Number(data.confirmed_satang || 0);
+        const heroEl = $('#wb-hero-amount');
+        if(heroEl) rollMoneyElement(heroEl, 0, tot, { duration: 1050, trackHero: true });
+        else displayedSatang = tot;
+        const soloTotalEl = $('#wb-solo-total-amount');
+        if(soloTotalEl) rollMoneyElement(soloTotalEl, 0, tot, { duration: 1050 });
       }
     };
 
-    let pendingProvRolls = [];
     renderWallboardData(initialData, true);
 
     // Poll every 5 seconds when visible
@@ -874,59 +910,35 @@
       if(pollBusy || document.hidden) return;
       pollBusy = true;
       try{
+        const prevTot = Number(currentData.confirmed_satang || 0);
         const next = await api('wallboard', { campaign_id: wbSelectedCampaign, scope: wbScope });
         if(!shellEl.isConnected) return;
         if(resetSeen){
           seenIds = new Set((next.recent_feed || []).map(x => x.id));
           highlightedIds.clear();
-          activeProvHits.clear();
-          prevProvAmounts = { ...(next.province_amounts || {}) };
-          prevProvRanks = {};
-          (next.top_provinces || []).forEach((p, idx) => { prevProvRanks[p.province] = idx + 1; });
           pulseProvince = (next.recent_feed || []).find(x => x.province)?.province || (next.top_provinces?.[0]?.province || '');
           renderWallboardData(next, true);
         } else {
           const freshItems = (next.recent_feed || []).filter(x => x.id && !seenIds.has(x.id));
-          const nextProvAmts = next.province_amounts || {};
-          const nextRanks = {};
-          (next.top_provinces || []).forEach((p, idx) => { nextRanks[p.province] = idx + 1; });
-
-          const rolls = [];
-          let fxTargetProv = '';
-          Object.entries(nextProvAmts).forEach(([prov, newAmtRaw]) => {
-            const newAmt = Number(newAmtRaw) || 0;
-            const oldAmt = Number(prevProvAmounts[prov] || 0);
-            if(newAmt > oldAmt){
-              const oldRank = prevProvRanks[prov] || 999;
-              const newRank = nextRanks[prov] || 999;
-              activeProvHits.set(prov, {
-                deltaSatang: newAmt - oldAmt,
-                rankImprovedTo: (newRank < oldRank && newRank <= 10) ? newRank : 0,
-                expiresAt: Date.now() + 8500
-              });
-              rolls.push({ province: prov, fromSatang: oldAmt, toSatang: newAmt });
-              if(!fxTargetProv) fxTargetProv = prov;
-            }
-          });
-          prevProvAmounts = { ...nextProvAmts };
-          prevProvRanks = nextRanks;
-
+          let freshSum = 0;
+          let newest = null;
           if(freshItems.length > 0){
             freshItems.forEach(x => {
               seenIds.add(x.id);
               highlightedIds.add(x.id);
+              freshSum += Number(x.amount_satang || 0);
             });
-            const newest = freshItems[0];
-            if(newest.province){
-              pulseProvince = newest.province;
-              fxTargetProv = newest.province;
-            }
+            newest = freshItems[0];
+            if(newest.province) pulseProvince = newest.province;
             if(soundOn) playBroadcastChime();
             showCelebration(newest);
           }
-
-          pendingProvRolls = rolls;
           renderWallboardData(next, false);
+          const nextTot = Number(next.confirmed_satang || 0);
+          const delta = nextTot > prevTot ? (nextTot - prevTot) : freshSum;
+          if(delta > 0){
+            triggerMoneyInAnimation(delta, newest?.province || pulseProvince);
+          }
         }
       }catch(_){}
       finally{ pollBusy = false; }
@@ -936,7 +948,7 @@
     const onVisChange = () => { if(!document.hidden) pollNow(false); };
     document.addEventListener('visibilitychange', onVisChange);
 
-    // Auto-Rotate Playlist Engine
+    // Auto-Rotate Playlist Engine & Custom Widget Popover Wiring
     let playlistIdx = 0;
     let slideStartedAt = performance.now();
     const autoplayBtn = $('#wb-autoplay-btn');
@@ -945,20 +957,33 @@
 
     const getEnabledPlaylistSteps = () => wbPlaylist.steps.filter(s => s.enabled && scenePresets[s.key]);
 
+    const switchSceneAnimated = (presetKey, animateFade = true) => {
+      const p = scenePresets[presetKey];
+      if(!p || isSceneTransitioning) return;
+      if(!animateFade){
+        wbWidgets = { ...wbWidgets, ...p };
+        saveWidgets();
+        renderWallboardData(currentData, true);
+        return;
+      }
+      isSceneTransitioning = true;
+      if(dynGridEl) dynGridEl.classList.add('wb-scene-out');
+      setTimeout(() => {
+        wbWidgets = { ...wbWidgets, ...p };
+        saveWidgets();
+        if(dynGridEl) dynGridEl.classList.remove('wb-scene-out');
+        renderWallboardData(currentData, true);
+        isSceneTransitioning = false;
+      }, 210);
+    };
+
     const applySlideAtIndex = (idx, animateFade = true) => {
       const activeSteps = getEnabledPlaylistSteps();
       if(!activeSteps.length) return;
       playlistIdx = ((idx % activeSteps.length) + activeSteps.length) % activeSteps.length;
       const step = activeSteps[playlistIdx];
-      wbWidgets = { ...wbWidgets, ...scenePresets[step.key] };
-      saveWidgets();
       slideStartedAt = performance.now();
-      renderWallboardData(currentData, true);
-      if(animateFade && dynGridEl){
-        dynGridEl.classList.remove('wb-slide-enter');
-        void dynGridEl.offsetWidth;
-        dynGridEl.classList.add('wb-slide-enter');
-      }
+      switchSceneAnimated(step.key, animateFade);
     };
 
     const syncAutoplayUI = (remainSec = null) => {
@@ -985,7 +1010,7 @@
     syncAutoplayUI();
 
     const playlistTimer = setInterval(() => {
-      if(!wbPlaylist.playing || document.hidden || !shellEl.isConnected) return;
+      if(!wbPlaylist.playing || document.hidden || !shellEl.isConnected || isMapDragging || isSceneTransitioning) return;
       const activeSteps = getEnabledPlaylistSteps();
       if(!activeSteps.length){
         wbPlaylist.playing = false;
@@ -1066,19 +1091,16 @@
       });
     });
 
-    // Scene Presets & Custom Widget Popover Wiring
     shellEl.querySelectorAll('[data-wb-preset]').forEach(btn => {
       btn.addEventListener('click', () => {
-        const p = scenePresets[btn.dataset.wbPreset];
-        if(!p) return;
+        const key = btn.dataset.wbPreset;
         if(wbPlaylist.playing){
           wbPlaylist.playing = false;
           savePlaylist();
           syncAutoplayUI();
         }
-        wbWidgets = { ...wbWidgets, ...p };
-        saveWidgets();
-        renderWallboardData(currentData, true);
+        if(detectActivePreset() === key) return;
+        switchSceneAnimated(key);
       });
     });
 
@@ -1164,44 +1186,21 @@
       renderWallboardData(currentData, true);
     });
 
-    const triggerDemoCelebration = () => {
+    $('#wb-test-alert-btn')?.addEventListener('click', () => {
       if(soundOn) playBroadcastChime();
-      const topP = currentData.top_provinces?.[0];
-      const sampleFeed = currentData.recent_feed?.[0];
-      const targetProv = topP?.province || sampleFeed?.province || 'ปัตตานี';
-      const demoDelta = sampleFeed?.amount_satang || 100000;
-      const sample = sampleFeed || {
+      const sample = currentData.recent_feed?.[0] || {
+        id: 'test_don',
         donor_short: 'คุณอับดุลเลาะห์ มี.',
-        province: targetProv,
+        province: currentData.top_provinces?.[0]?.province || 'ปัตตานี',
         campaign_name: currentData.selected_campaign?.name || 'โครงการระดมทุน',
-        amount_satang: demoDelta
+        amount_satang: 100000
       };
-      pulseProvince = targetProv;
-      const realTotal = Number(currentData.confirmed_satang || 0);
-      const realProvAmt = Number((currentData.province_amounts || {})[targetProv] || demoDelta);
-      activeProvHits.set(targetProv, {
-        deltaSatang: demoDelta,
-        rankImprovedTo: 0,
-        expiresAt: Date.now() + 6000
-      });
-      displayedSatang = Math.max(0, realTotal - demoDelta);
-      pendingProvRolls = [{
-        province: targetProv,
-        fromSatang: Math.max(0, realProvAmt - demoDelta),
-        toSatang: realProvAmt
-      }];
-      showCelebration({ ...sample, province: targetProv, amount_satang: demoDelta });
+      if(sample.id) highlightedIds.add(sample.id);
+      if(sample.province) pulseProvince = sample.province;
+      showCelebration(sample);
       renderWallboardData(currentData, false);
-    };
-
-    $('#wb-test-alert-btn')?.addEventListener('click', triggerDemoCelebration);
-    const onKeyShortcut = e => {
-      if(e.shiftKey && (e.key === 'T' || e.key === 't') && !['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName || '')){
-        e.preventDefault();
-        triggerDemoCelebration();
-      }
-    };
-    window.addEventListener('keydown', onKeyShortcut);
+      triggerMoneyInAnimation(sample.amount_satang || 100000, sample.province || pulseProvince);
+    });
 
     // Fullscreen + Screen Wake Lock + Idle Control Dimming
     let idleTimer = null;
@@ -1259,13 +1258,11 @@
       clearInterval(pollTimer);
       clearInterval(playlistTimer);
       if(celebrateTimer) clearTimeout(celebrateTimer);
-      if(bumpTimer) clearTimeout(bumpTimer);
       if(idleTimer) clearTimeout(idleTimer);
       if(animFrame) cancelAnimationFrame(animFrame);
       document.removeEventListener('visibilitychange', onVisChange);
       document.removeEventListener('fullscreenchange', syncFsButton);
       document.removeEventListener('click', onDocClick);
-      window.removeEventListener('keydown', onKeyShortcut);
       if(wakeLockSentinel){
         wakeLockSentinel.release().catch(() => {});
         wakeLockSentinel = null;
