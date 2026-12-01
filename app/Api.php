@@ -39,6 +39,10 @@ final class Api {
                     $module=(string)($_GET['module']??'');
                     if($module==='users') {
                         if(!$this->auth->can('users')&&!$this->auth->can('tasks'))crm_json(['error'=>'Permission denied'],403);
+                    } elseif($module==='hadeeya') {
+                        if(!$this->auth->can('hadeeya')&&!$this->auth->can('donations'))crm_json(['error'=>'Permission denied'],403);
+                    } elseif($module==='contacts') {
+                        if(!$this->auth->can('contacts')&&!$this->auth->can('donations')&&!$this->auth->can('tasks'))crm_json(['error'=>'Permission denied'],403);
                     } else $this->auth->require($module);
                     if($module==='users'){$items=[];foreach($this->store->summaries('users') as $s){if(!empty($s['active']))$items[]=['id'=>$s['id'],'name'=>$s['name']];}crm_json(['items'=>array_slice($items,0,300)]);}
                     if(!Schema::module($module))crm_json(['error'=>'Invalid module'],404);
@@ -94,9 +98,10 @@ final class Api {
                         }
                         if($module==='donations'){
                             $con=$contactsMap[$x['contact_id']??'']??[];
-                            $cName=$con['name']??'';
+                            $cName=$con['name']??'ผู้บริจาค';
+                            $cPhone=trim((string)($con['phone']??''));
                             $amt=number_format(((int)($x['amount_satang']??0))/100,2);
-                            $bc=!empty($x['barcode'])?$x['barcode']:substr((string)$x['id'],0,10);
+                            $lead=$cPhone!==''?"{$cPhone} · {$cName}":$cName;
                             $hId=(string)($x['hadeeya_id']??'');
                             $hQty=max(1,(int)($x['hadeeya_qty']??1));
                             $hName=$hId!==''?($hadeeyaNames[$hId]??''):'';
@@ -108,7 +113,7 @@ final class Api {
                             ]);
                             return [
                                 'id'=>$x['id'],
-                                'name'=>"{$bc} · {$cName} (฿{$amt}){$hTag}",
+                                'name'=>"{$lead} (฿{$amt}){$hTag}",
                                 'contact_id'=>$x['contact_id']??'',
                                 'hadeeya_id'=>$hId,
                                 'hadeeya_qty'=>$hQty,
@@ -179,7 +184,7 @@ final class Api {
         $this->auth->require($module,$method==='GET'?'read':'write');
         if($method==='GET'){
             $filter=[];
-            foreach(['status','campaign_id','category_id','contact_id','hadeeya_id','lot_id','assigned_to','date_from','date_to'] as $field){
+            foreach(['status','hadeeya_status','campaign_id','category_id','contact_id','hadeeya_id','lot_id','assigned_to','date_from','date_to'] as $field){
                 if(isset($_GET[$field])&&$_GET[$field]!=='')$filter[$field]=(string)$_GET[$field];
             }
             $r=$this->store->listing($module,(string)($_GET['q']??''),$filter,(int)($_GET['page']??1),(int)($_GET['limit']??20));
@@ -192,7 +197,7 @@ final class Api {
         $actorId=$this->auth->current()['id'];
         if($module==='tasks' && empty($data['assigned_to']))$data['assigned_to']=$actorId;
         if($module==='donations'){
-            if(!empty($data['hadeeya_id']) && empty($data['hadeeya_status']))$data['hadeeya_status']='receive';
+            if(!empty($data['hadeeya_id']) && empty($data['hadeeya_status']))$data['hadeeya_status']='contacting';
             if(!empty($data['hadeeya_id']) && (int)($data['hadeeya_qty']??0)<=0)$data['hadeeya_qty']=1;
         }
         $record=['id'=>$id,'version'=>1,'created_at'=>$now,'updated_at'=>$now,'deleted_at'=>null,'created_by'=>$actorId]+$data;
@@ -214,15 +219,15 @@ final class Api {
             $hName=$hItem['name']??($hId!==''?'ของฮาดียะห์':'');
             $noteParts=array_filter([
                 "ยอดบริจาค: ฿{$amtFmt}",
-                $hName!==''?"ขอรับฮาดียะห์: {$hName} ({$hQty} ชิ้น)":($hStatus==='pending'?'ระบุ: รอแจ้งของฮาดียะห์ภายหลัง':''),
+                $hName!==''?"ขอรับฮาดียะห์: {$hName} ({$hQty} ชิ้น)":($hStatus==='no_hadeeya'?'ระบุ: ไม่รับของฮาดียะห์':''),
                 $cPhone!==''?"โทร: {$cPhone}":'',
                 $hasAddr?"ที่อยู่: {$cAddr}".(!empty($donCon['province'])?" จ.{$donCon['province']}":''):'⚠️ ยังไม่มีที่อยู่จัดส่งในระบบ',
             ]);
-            if($hStatus==='receive' && !$hasAddr){
-                $tTitle="📞 โทรขอที่อยู่จัดส่งฮาดียะห์: ".($hName?:'ของฮาดียะห์')." ({$cName})";
+            if($hStatus!=='no_hadeeya' && $hStatus!=='self_pickup' && $hName!=='' && !$hasAddr){
+                $tTitle="📞 โทรขอที่อยู่จัดส่งฮาดียะห์: {$hName} ({$cName})";
                 $tPriority='high';
-            } elseif($hStatus==='pending'){
-                $tTitle="📞 โทรสอบถามฮาดียะห์และที่อยู่: {$cName} (฿{$amtFmt})";
+            } elseif($hStatus==='contacting' || $hStatus==='no_answer'){
+                $tTitle="📞 โทรติดต่อยืนยันข้อมูล: {$cName} (฿{$amtFmt})";
                 $tPriority='normal';
             } elseif($hName!==''){
                 $tTitle="📞 โทรขอบคุณ/ยืนยันจัดส่ง {$hName}: {$cName} (฿{$amtFmt})";
@@ -318,7 +323,7 @@ final class Api {
         $extraChanges=[];
         if($method==='DELETE'){
             if($this->hasReferences($module,$id))throw new InvalidArgumentException('มีข้อมูลอื่นอ้างอิงรายการนี้ ไม่สามารถลบได้');
-            if($module==='donations'&&($this->auth->current()['role']??'')!=='admin')crm_json(['error'=>'Only admin can void a donation'],403);
+            if($module==='donations'&&!in_array($this->auth->current()['role']??'',['admin','manager','live'],true))crm_json(['error'=>'ไม่มีสิทธิ์ลบรายการบริจาค'],403);
             if($module==='stock_lots' && (int)($current['quantity']??0)!==0)crm_json(['error'=>'Cannot delete a non-empty stock lot'],422);
             $record=$current;
             $record['deleted_at']=$now;
@@ -339,8 +344,7 @@ final class Api {
         } else {
             $data=Schema::data($module,$body,$this->store,false);
             $record=array_replace($current,$data);
-            if($module==='donations' && ($current['status']??'')==='confirmed' && (int)$record['amount_satang'] !== (int)$current['amount_satang']) throw new InvalidArgumentException('ยอดบริจาคที่ยืนยันแล้วแก้ไขจำนวนเงินไม่ได้ ให้ใช้รายการปรับปรุงที่ตรวจสอบย้อนหลังได้');
-            if($module==='donations' && ($record['status']??'')==='confirmed' && !empty($record['contact_id'])){
+            if($module==='donations' && !empty($record['contact_id'])){
                 $extraChanges=array_merge($extraChanges,$this->syncContactLoyaltyChange((string)$record['contact_id'],$id,(int)$record['amount_satang'],true,$now));
             }
             if($module==='shipments'){

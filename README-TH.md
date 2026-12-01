@@ -10,6 +10,20 @@
 * **วิธีรันแบบไม่เปิด XAMPP:** เปิด Terminal แล้วพิมพ์ `php -S localhost:8000 -t public` แล้วเข้า `http://localhost:8000`
 * **ไฟล์ฐานข้อมูล SQLite:** เก็บอยู่ที่ `storage/crm.sqlite`
 
+### 🧪 บัญชีทดสอบแยกตามบทบาท (Test Role Accounts)
+ใช้รหัสผ่านเดียวกันทั้งหมดคือ **`password1234`**:
+
+| บทบาท (Role) | ชื่อที่แสดงในระบบ | Username | Password |
+| :--- | :--- | :--- | :--- |
+| ผู้ดูแลระบบ (`admin`) | ทดสอบ ผู้ดูแลระบบ | `admin2` | `password1234` |
+| ผู้จัดการ (`manager`) | ทดสอบ ผู้จัดการ | `manager` | `password1234` |
+| การเงิน (`finance`) | ทดสอบ การเงิน | `finance` | `password1234` |
+| เจ้าหน้าที่รายการสด (`live`) | ทดสอบ เจ้าหน้าที่รายการสด | `live` | `password1234` |
+| Call Center (`callcenter`) | ทดสอบ Call Center | `callcenter` | `password1234` |
+| คลังสินค้า (`warehouse`) | ทดสอบ คลังสินค้า | `warehouse` | `password1234` |
+| ผู้ตรวจสอบ (`auditor`) | ทดสอบ ผู้ตรวจสอบ | `auditor` | `password1234` |
+| ผู้ดูข้อมูล (`viewer`) | ทดสอบ ผู้ดูข้อมูล | `viewer` | `password1234` |
+
 > **ขอบเขต**: เป็นระบบใหม่ที่ใช้งานจริงและมี CRUD ของโมดูลหลัก ไม่ใช่สำเนาโค้ดเดิม 1:1 และยังไม่รองรับการย้ายฐานข้อมูล CRM เดิม (Migration Bridge จะทำภายหลัง) รายละเอียดสิ่งที่ยังไม่ครอบคลุมอยู่ท้ายเอกสาร
 
 ---
@@ -110,7 +124,7 @@ Remove-Item Env:CRM_BACKUP_PASSWORD
 
 ## 4. บัญชีผู้ใช้และสิทธิ์
 
-Role มี Admin, Manager, Finance, Call Center, Warehouse, Auditor และ Viewer ตรวจสิทธิ์ที่ฝั่ง Server ทั้ง API แบบ Read/Write ผู้ตรวจสอบอ่านได้อย่างเดียว Admin สามารถสร้าง/แก้ไขบัญชีและตั้งรหัสผ่านใหม่ได้
+Role ทั้ง 8 บทบาทมี Admin (ผู้ดูแลระบบ), Manager (ผู้จัดการ), Finance (การเงิน), Live (เจ้าหน้าที่รายการสด), Call Center, Warehouse (คลังสินค้า), Auditor (ผู้ตรวจสอบ) และ Viewer (ผู้ดูข้อมูล) ตรวจสิทธิ์ที่ฝั่ง Server ทั้ง API แบบ Read/Write ผู้ตรวจสอบอ่านได้อย่างเดียว Admin สามารถสร้าง/แก้ไขบัญชีและตั้งรหัสผ่านใหม่ได้
 
 ---
 

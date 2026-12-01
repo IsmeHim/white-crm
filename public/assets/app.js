@@ -133,10 +133,11 @@
   }
   const roleAllows=(module,write=false)=>{
     const role=state.user?.role;if(role==='admin')return true;
-    const allow={manager:['dashboard','wallboard','reports','contacts','campaigns','categories','donations','receivers','hadeeya','stock_lots','inventory_moves','shipments','delivery_companies','tasks','feedback','announcements'],finance:['dashboard','wallboard','reports','contacts','campaigns','donations','receivers'],callcenter:['dashboard','wallboard','contacts','campaigns','donations','receivers','tasks','feedback'],warehouse:['dashboard','wallboard','hadeeya','stock_lots','inventory_moves','shipments','delivery_companies','donations'],auditor:['dashboard','wallboard','reports','contacts','campaigns','categories','donations','receivers','hadeeya','stock_lots','inventory_moves','shipments','delivery_companies','tasks','feedback','announcements','audit'],viewer:['dashboard','wallboard','announcements']};
+    const allow={manager:['dashboard','wallboard','reports','contacts','campaigns','categories','donations','receivers','hadeeya','stock_lots','inventory_moves','shipments','delivery_companies','tasks','feedback','announcements'],finance:['dashboard','wallboard','reports','contacts','campaigns','donations','receivers'],callcenter:['dashboard','wallboard','contacts','campaigns','donations','receivers','tasks','feedback'],live:['dashboard','wallboard','contacts','campaigns','donations','receivers','announcements'],warehouse:['dashboard','wallboard','hadeeya','stock_lots','inventory_moves','shipments','delivery_companies','donations'],auditor:['dashboard','wallboard','reports','contacts','campaigns','categories','donations','receivers','hadeeya','stock_lots','inventory_moves','shipments','delivery_companies','tasks','feedback','announcements','audit'],viewer:['dashboard','wallboard','announcements']};
     if(module==='settings')return true;
     if(!allow[role]?.includes(module))return false;
     if(write&&['viewer','auditor'].includes(role))return false;
+    if(write&&role==='live'&&!['contacts','donations'].includes(module))return false;
     return true;
   };
   const labelFor=m=>state.modules[m]?.label||({dashboard:'ภาพรวมระบบ',wallboard:'จอสดระดมทุน (LIVE)',reports:'รายงานและสถิติ',users:'ผู้ใช้งานและสิทธิ์',audit:'ประวัติการทำงาน',settings:'ตั้งค่าส่วนตัว'}[m]||m);
@@ -710,9 +711,9 @@
             <div class="wb-kpi-sub">จากยอดที่ยืนยันแล้ว</div>
           </div>
           <div class="wb-kpi-box">
-            <div class="wb-kpi-label">คิวรอการเงินตรวจสอบ</div>
-            <div class="wb-kpi-val">${num(data.pending_count || 0)} รายการ</div>
-            <div class="wb-kpi-sub">รอตรวจ ${esc(money(data.pending_satang || 0))}</div>
+            <div class="wb-kpi-label">พื้นที่ร่วมบริจาคทั่วไทย</div>
+            <div class="wb-kpi-val">${num(Object.keys(data.province_amounts || {}).length)} จังหวัด</div>
+            <div class="wb-kpi-sub">จาก 77 จังหวัดทั่วประเทศ</div>
           </div>
         </div>` : '';
 
@@ -1276,15 +1277,22 @@
     state.options[module]=names;state.optionItems[module]=items;return names;
   }
   function pillClass(value){
-    const success=['active','confirmed','delivered','called','done','resolved','published','1'];
-    const danger=['cancelled','closed','returned','unreachable','urgent','0'];
-    const info=['shipped','progress','callback','review'];
+    const success=['active','confirmed','confirmed_call','self_pickup','delivered','called','done','resolved','published','1'];
+    const danger=['cancelled','closed','returned','unreachable','wrong_number','urgent','0'];
+    const info=['shipped','progress','callback','review','contacting'];
     return success.includes(String(value))?'green':danger.includes(String(value))?'red':info.includes(String(value))?'blue':'yellow';
   }
   function humanValue(column,value,field,row=null,module=null,canWrite=false){
-    if(module==='tasks' && column==='contact_phone'){
+    if(module==='donations' && column==='contact_phone'){
+      const con=row?.contact_id?(state.optionItems?.contacts?.[row.contact_id]||null):null;
+      const phone=con?.phone||'';
+      const name=con?.name||state.options.contacts?.[row?.contact_id]||'—';
+      const phoneHtml=phone?`<a href="tel:${esc(phone)}" title="คลิกเพื่อโทร">${esc(phone)}</a>`:'<span class="cell-muted">ไม่ระบุเบอร์</span>';
+      return `<div class="cell-stack"><div class="cell-stack-main">${phoneHtml}</div><div class="cell-stack-sub" title="${esc(name)}">${esc(name)}</div></div>`;
+    }
+    if(column==='contact_phone'){
       const phone=row?.contact_id?(state.optionItems?.contacts?.[row.contact_id]?.phone||''):'';
-      return phone?`<a href="tel:${esc(phone)}" style="font-weight:750;color:var(--accent-text);text-decoration:none" title="คลิกเพื่อโทร">${esc(phone)}</a>`:'<span class="cell-muted">—</span>';
+      return phone?`<a href="tel:${esc(phone)}" title="คลิกเพื่อโทร">${esc(phone)}</a>`:'<span class="cell-muted">—</span>';
     }
     if(value===null||value===undefined||value==='')return '<span class="cell-muted">—</span>';
     if(['proof_file_id','cover_file_id'].includes(column))return `<a class="btn small" href="?api=file&id=${encodeURIComponent(value)}" target="_blank" rel="noopener">⇩ ดาวน์โหลดไฟล์</a>`;
@@ -1313,7 +1321,21 @@
       const url=tpl&&tpl.includes('{tracking}')?tpl.replace('{tracking}',encodeURIComponent(value)):`https://www.google.com/search?q=${encodeURIComponent(value)}`;
       return `<strong>${esc(value)}</strong> <a class="pill green" style="margin-left:5px;text-decoration:none" href="${esc(url)}" target="_blank" rel="noopener" title="คลิกเพื่อเช็กสถานะพัสดุ">↗ เช็กพัสดุ</a>`;
     }
+    if(module==='donations' && column==='amount_satang'){
+      const dStr=dateDisplay(row?.donated_at||row?.created_at);
+      return `<div class="cell-stack"><div class="cell-stack-main">${money(value)}</div><div class="cell-stack-sub">${esc(dStr)}</div></div>`;
+    }
     if(field?.type==='money')return `<strong>${money(value)}</strong>`;
+    if(module==='donations' && column==='campaign_id'){
+      const cName=state.options.campaigns?.[value]||String(value).slice(0,23);
+      return `<span class="cell-trunc" title="${esc(cName)}">${esc(cName)}</span>`;
+    }
+    if(module==='donations' && column==='hadeeya_id'){
+      const hName=state.options.hadeeya?.[value]||String(value).slice(0,23);
+      const qty=Number(row?.hadeeya_qty||0);
+      const label=qty>1?`${hName} (×${qty})`:hName;
+      return `<span class="cell-trunc narrow" title="${esc(label)}">${esc(label)}</span>`;
+    }
     if(field?.type==='relation')return esc(state.options[field.module]?.[value]||String(value).slice(0,23));
     if(field?.type==='select'){
       let label=field.options?.[String(value)]||String(value);
@@ -1323,7 +1345,7 @@
         const icon=iconMap[String(value)]||'•';
         return `<span class="pill ${cls}" style="font-size:11.5px;padding:5px 11px;gap:5px;font-weight:800;display:inline-flex;align-items:center">${icon} ${esc(label)}</span>`;
       }
-      if(canWrite && row && module && ['status','active','priority'].includes(column)){
+      if(canWrite && row && module && ['status','active','priority','hadeeya_status'].includes(column)){
         return `<select class="status-pill-select ${cls}" data-quick-module="${esc(module)}" data-quick-id="${esc(row.id)}" data-quick-field="${esc(column)}" title="คลิกเพื่อเปลี่ยนสถานะทันที">${Object.entries(field.options).map(([k,v])=>`<option value="${esc(k)}" ${String(value)===k?'selected':''}>${esc(v)}</option>`).join('')}</select>`;
       }
       return `<span class="pill ${cls}">${esc(label)}</span>`;
@@ -1336,12 +1358,20 @@
       const callBtn=['open','no_answer','callback'].includes(row.status)?`<button class="btn small quick-act-btn" data-qact-id="${esc(row.id)}" data-qact-val="called" title="เปลี่ยนเป็นโทรแล้วทันที">📞 โทรแล้ว</button>`:'';
       return `${callBtn}<button class="btn small quick-act-btn" data-qact-id="${esc(row.id)}" data-qact-val="done" title="ทำเครื่องหมายว่าเสร็จสิ้นทันที">✓ เสร็จสิ้น</button>`;
     }
-    if(m==='donations' && row.status==='pending')return `<button class="btn small quick-act-btn" data-qact-id="${esc(row.id)}" data-qact-val="confirmed" title="ยืนยันยอดบริจาคทันที">✓ ยืนยันยอด</button>`;
     if(m==='feedback' && row.status!=='resolved')return `<button class="btn small quick-act-btn" data-qact-id="${esc(row.id)}" data-qact-val="resolved" title="เปลี่ยนเป็นแก้ไขแล้วทันที">✓ แก้ไขแล้ว</button>`;
     if(m==='announcements' && row.status==='draft')return `<button class="btn small quick-act-btn" data-qact-id="${esc(row.id)}" data-qact-val="published" title="เผยแพร่ประกาศทันที">✦ เผยแพร่</button>`;
     return '';
   }
-  function rowActionButtons(m,row,canWrite){
+  const canDeleteModule=m=>{
+    const role=state.user?.role;
+    if(!role||state.modules[m]?.readonly)return false;
+    if(role==='admin')return true;
+    if(role==='manager')return roleAllows(m,true);
+    if(role==='live'&&['contacts','donations'].includes(m))return true;
+    return false;
+  };
+  function rowActionButtons(m,row,canWrite,allowDelete=false){
+    const delBtn=allowDelete?`<button type="button" class="btn small danger" data-delete="${esc(row.id)}" data-ver="${esc(row.version??1)}" title="ลบรายการนี้">ลบ</button>`:'';
     if(m==='shipments'){
       const st=row.status||'preparing';
       let acts='';
@@ -1363,9 +1393,9 @@
       if(canWrite && !['delivered','returned','cancelled'].includes(st)){
         acts+=`<button class="btn small ghost" data-edit="${esc(row.id)}" title="แก้ไขข้อมูล">แก้ไข</button>`;
       }
-      return acts;
+      return acts+delBtn;
     }
-    return `${quickActionBtn(m,row,canWrite)}<button class="btn small" data-view="${esc(row.id)}">${m==='contacts'?'♙ ดูโปรไฟล์ 360°':'ดูข้อมูล'}</button>${canWrite?`<button class="btn small ghost" data-edit="${esc(row.id)}">แก้ไข</button>`:''}`;
+    return `${quickActionBtn(m,row,canWrite)}<button class="btn small" data-view="${esc(row.id)}">${m==='contacts'?'♙ ดูโปรไฟล์ 360°':(m==='donations'?'ดู':'ดูข้อมูล')}</button>${canWrite?`<button class="btn small ghost" data-edit="${esc(row.id)}">แก้ไข</button>`:''}${delBtn}`;
   }
   async function updateQuickStatus(module,id,field,value,el=null){
     if(el)el.disabled=true;
@@ -1382,24 +1412,25 @@
   async function recordsPage(){
     const m=state.module,schema=state.modules[m];
     const showDateFilter=['donations','shipments','inventory_moves','tasks','feedback'].includes(m);
+    const statusFilterKey=schema.fields.status?'status':(schema.fields.hadeeya_status?'hadeeya_status':'');
     const r=await api('module',{
       module:m,q:state.q,page:state.page,limit:20,
-      ...(state.status?{status:state.status}:{}),
+      ...(state.status&&statusFilterKey?{[statusFilterKey]:state.status}:{}),
       ...(showDateFilter&&state.dateFrom?{date_from:state.dateFrom}:{}),
       ...(showDateFilter&&state.dateTo?{date_to:state.dateTo}:{})
     });
     state.table=r;
-    for(const f of Object.values(schema.fields))if(f.type==='relation'&&roleAllows(f.module))await optionNames(f.module).catch(()=>({}));
+    for(const f of Object.values(schema.fields))if(f.type==='relation'&&(roleAllows(f.module)||f.module==='contacts'||f.module==='hadeeya'))await optionNames(f.module).catch(()=>({}));
     const canWrite=roleAllows(m,true)&&!schema.readonly;
+    const allowDelete=canDeleteModule(m);
     const actions=canWrite?btn('＋ เพิ่มข้อมูล','new'):'';
-    let filter='';if(schema.fields.status?.options)filter=`<select class="filter-select" id="status-filter" aria-label="กรองสถานะ"><option value="">ทุกสถานะ</option>${Object.entries(schema.fields.status.options).map(([k,v])=>`<option value="${esc(k)}" ${state.status===k?'selected':''}>${esc(v)}</option>`).join('')}</select>`;
+    let filter='';if(statusFilterKey&&schema.fields[statusFilterKey]?.options)filter=`<select class="filter-select" id="status-filter" aria-label="กรองสถานะ"><option value="">ทุกสถานะ</option>${Object.entries(schema.fields[statusFilterKey].options).map(([k,v])=>`<option value="${esc(k)}" ${state.status===k?'selected':''}>${esc(v)}</option>`).join('')}</select>`;
     const columns=schema.columns||['id','created_at'];
     const donationSummaryStrip=(m==='donations')?`<div class="filter-summary-strip">
       <div><strong>📊 สรุปยอดบริจาคตามตัวกรองปัจจุบัน</strong> <span class="muted">(${state.dateFrom||state.dateTo?`วันที่ ${esc(state.dateFrom||'เริ่มต้น')} ถึง ${esc(state.dateTo||'ปัจจุบัน')}`:'ทุกช่วงเวลา'})</span></div>
       <div class="filter-summary-metrics">
         <span>จำนวนรายการ: <strong>${num(r.total)}</strong> รายการ</span>
-        <span>ยอดที่ยืนยันแล้ว: <strong>${money(r.sum_confirmed_satang||0)}</strong></span>
-        <span>ยอดรวมทั้งหมด (ไม่รวมยกเลิก): <strong>${money(r.sum_total_satang||0)}</strong></span>
+        <span>ยอดบริจาครวมทั้งหมด: <strong>${money(r.sum_total_satang||r.sum_confirmed_satang||0)}</strong></span>
       </div>
     </div>`:'';
     const shipmentBatchBar=(m==='shipments')?`<div class="shipment-batch-bar">
@@ -1419,7 +1450,7 @@
       (showDateFilter?renderDateFilterBar():'')+
       donationSummaryStrip+
       shipmentBatchBar+
-      `<div class="toolbar"><div class="toolbar-left"><input id="search-records" class="search-input" type="search" value="${esc(state.q)}" placeholder="ค้นหาชื่อ รหัส หรือรายละเอียด…" aria-label="ค้นหา">${filter}</div><div class="toolbar-right" style="display:flex;gap:8px">${roleAllows('reports')?btn('⇩ ส่งออก CSV','export'):''}</div></div><section class="panel table-panel"><div class="table-header"><div><h3>รายการทั้งหมด</h3><p>พบ ${num(r.total)} รายการ</p></div><span class="pill">หน้า ${num(r.page)} / ${num(r.pages)}</span></div><div class="table-wrap"><table><thead><tr>${m==='shipments'?`<th class="cell-check"><input type="checkbox" id="chk-all-shipments" class="chk-header" title="เลือกทั้งหมดในหน้านี้" aria-label="เลือกทั้งหมด"></th>`:''}${columns.map(col=>`<th>${esc(schema.fields[col]?.label||({created_at:'วันที่สร้าง',updated_at:'อัปเดต',contact_phone:'เบอร์โทรลูกค้า'}[col]||col))}</th>`).join('')}<th>จัดการ</th></tr></thead><tbody>${r.items.length?r.items.map(row=>`<tr>${m==='shipments'?`<td class="cell-check"><input type="checkbox" class="chk-ship-row" data-id="${esc(row.id)}" data-status="${esc(row.status||'')}" aria-label="เลือกรายการ ${esc(row.id)}"></td>`:''}${columns.map((col,i)=>`<td class="${i===0?'cell-primary':''}">${humanValue(col,row[col],schema.fields[col],row,m,canWrite)}</td>`).join('')}<td><div class="table-actions">${rowActionButtons(m,row,canWrite)}</div></td></tr>`).join(''):`<tr><td colspan="${columns.length+1+(m==='shipments'?1:0)}"><div class="empty"><div class="empty-icon">☷</div><h3>ไม่พบข้อมูล</h3><p>ลองค้นหาด้วยคำอื่น ปรับช่วงวันที่ หรือเพิ่มรายการใหม่</p></div></td></tr>`}</tbody></table></div><div class="table-footer"><span>${r.total?`แสดง ${(r.page-1)*20+1}–${Math.min(r.total,r.page*20)} จาก ${num(r.total)}`:'ไม่มีรายการ'}</span><div class="pagination"><button id="prev-page" class="btn small" ${r.page<=1?'disabled':''}>ก่อนหน้า</button><button id="next-page" class="btn small" ${r.page>=r.pages?'disabled':''}>ถัดไป</button></div></div></section>`;
+      `<div class="toolbar"><div class="toolbar-left"><input id="search-records" class="search-input" type="search" value="${esc(state.q)}" placeholder="ค้นหาชื่อ รหัส หรือรายละเอียด…" aria-label="ค้นหา">${filter}</div><div class="toolbar-right" style="display:flex;gap:8px">${roleAllows('reports')?btn('⇩ ส่งออก CSV','export'):''}</div></div><section class="panel table-panel"><div class="table-header"><div><h3>รายการทั้งหมด</h3><p>พบ ${num(r.total)} รายการ</p></div><span class="pill">หน้า ${num(r.page)} / ${num(r.pages)}</span></div><div class="table-wrap"><table class="${m==='donations'?'donations-table':''}"><thead><tr>${m==='shipments'?`<th class="cell-check"><input type="checkbox" id="chk-all-shipments" class="chk-header" title="เลือกทั้งหมดในหน้านี้" aria-label="เลือกทั้งหมด"></th>`:''}${columns.map(col=>{const donHdr=m==='donations'?{contact_phone:'เบอร์โทร / ผู้บริจาค',campaign_id:'โครงการ',amount_satang:'ยอดบริจาค / วันที่',hadeeya_id:'รายการฮาดียะห์',hadeeya_status:'สถานะ'}[col]:null;return `<th>${esc(donHdr||schema.fields[col]?.label||({created_at:'วันที่สร้าง',updated_at:'อัปเดต',contact_phone:'เบอร์โทรศัพท์'}[col]||col))}</th>`;}).join('')}<th>จัดการ</th></tr></thead><tbody>${r.items.length?r.items.map(row=>`<tr>${m==='shipments'?`<td class="cell-check"><input type="checkbox" class="chk-ship-row" data-id="${esc(row.id)}" data-status="${esc(row.status||'')}" aria-label="เลือกรายการ ${esc(row.id)}"></td>`:''}${columns.map((col,i)=>`<td class="${i===0?'cell-primary':''}">${humanValue(col,row[col],schema.fields[col],row,m,canWrite)}</td>`).join('')}<td><div class="table-actions">${rowActionButtons(m,row,canWrite,allowDelete)}</div></td></tr>`).join(''):`<tr><td colspan="${columns.length+1+(m==='shipments'?1:0)}"><div class="empty"><div class="empty-icon">☷</div><h3>ไม่พบข้อมูล</h3><p>ลองค้นหาด้วยคำอื่น ปรับช่วงวันที่ หรือเพิ่มรายการใหม่</p></div></td></tr>`}</tbody></table></div><div class="table-footer"><span>${r.total?`แสดง ${(r.page-1)*20+1}–${Math.min(r.total,r.page*20)} จาก ${num(r.total)}`:'ไม่มีรายการ'}</span><div class="pagination"><button id="prev-page" class="btn small" ${r.page<=1?'disabled':''}>ก่อนหน้า</button><button id="next-page" class="btn small" ${r.page>=r.pages?'disabled':''}>ถัดไป</button></div></div></section>`;
     if(showDateFilter)wireDateFilterBar();
     $('[data-action="new"]')?.addEventListener('click',()=>openForm(m));
     $('[data-action="export"]')?.addEventListener('click',()=>{
@@ -1436,6 +1467,20 @@
     $('#status-filter')?.addEventListener('change',e=>{state.status=e.target.value;state.page=1;render();});
     document.querySelectorAll('[data-view]').forEach(b=>b.addEventListener('click',()=>viewRecord(m,b.dataset.view)));
     document.querySelectorAll('[data-edit]').forEach(b=>b.addEventListener('click',()=>openForm(m,b.dataset.edit)));
+    document.querySelectorAll('[data-delete]').forEach(b=>b.addEventListener('click',async()=>{
+      if(!confirm('ยืนยันการลบรายการนี้หรือไม่? (ระบบจะเก็บประวัติไว้เพื่อการตรวจสอบ)'))return;
+      b.disabled=true;
+      try{
+        await api('record',{module:m,id:b.dataset.delete},'DELETE',{version:Number(b.dataset.ver||1)});
+        delete state.options[m];delete state.optionItems[m];
+        if(m==='shipments'){delete state.options.stock_lots;delete state.optionItems.stock_lots;}
+        toast('ลบข้อมูลเรียบร้อย');
+        render();
+      }catch(err){
+        b.disabled=false;
+        toast(err.message,true);
+      }
+    }));
     document.querySelectorAll('[data-print-shipment]').forEach(b=>b.addEventListener('click',()=>openShippingLabels({id:b.dataset.printShipment})));
     document.querySelectorAll('[data-ship-dispatch]').forEach(b=>b.addEventListener('click',()=>openQuickDispatchModal(b.dataset.shipDispatch)));
     document.querySelectorAll('[data-ship-notify]').forEach(b=>b.addEventListener('click',()=>openTrackingNotifyModal(b.dataset.shipNotify)));
@@ -1686,7 +1731,7 @@
             }
             if(input.dataset.rel==='hadeeya'){
               const stEl=$('#f_hadeeya_status',form);
-              if(stEl && (!stEl.value || stEl.value==='none'))stEl.value='receive';
+              if(stEl && (!stEl.value || stEl.value==='no_hadeeya'))stEl.value='contacting';
               const hQtyEl=$('#f_hadeeya_qty',form);
               if(hQtyEl && (!hQtyEl.value || Number(hQtyEl.value)<=0))hQtyEl.value='1';
               const lotInput=$('#f_lot_id',form);
@@ -1734,7 +1779,7 @@
         if(module==='categories')record.active??='1';
         if(module==='campaigns'){record.start_date??=today;record.status??='active';}
         if(module==='receivers'){record.kind??='callcenter';record.active??='1';}
-        if(module==='donations'){record.donated_at??=today;record.status??='pending';record.channel??='bank';record.distribution_period??='once';record.hadeeya_status??='none';}
+        if(module==='donations'){record.donated_at??=today;record.distribution_period??='once';record.hadeeya_status??='contacting';}
         if(module==='hadeeya'){record.unit??='ชิ้น';record.active??='1';}
         if(module==='stock_lots')record.quantity??=1;
         if(module==='delivery_companies')record.active??='1';
@@ -1763,7 +1808,7 @@
       }
       const fields=await Promise.all(Object.entries(schema.fields).map(([k,v])=>fieldHTML(k,v,record[k]??'',!!id,module,id||'')));
       const shipmentStockNote=module==='shipments'?`<div class="secondary-note" style="margin-top:16px"><strong>📦 ระบบอัตโนมัติสำหรับการจัดส่ง:</strong> เลือกฮาดียะห์แล้วระบบจะเลือกล็อตสต็อกที่มีของ (FIFO) ให้อัตโนมัติ · เลือกรายการบริจาคแล้วดึงที่อยู่ผู้รับให้อัตโนมัติ · พิมพ์เลขพัสดุแล้วปรับสถานะเป็น <em>จัดส่งแล้ว</em> พร้อมลงวันที่ส่งให้อัตโนมัติ</div>`:'';
-      modal((id?'แก้ไข':'เพิ่ม')+' '+schema.label,`<form id="record-form"><div class="form-grid">${fields.join('')}</div>${shipmentStockNote}<div class="form-actions">${id&&roleAllows(module,true)&&state.user.role==='admin'?`<button type="button" class="btn danger" id="delete-record">ลบข้อมูล</button>`:''}<button type="button" class="btn" id="cancel-modal">ยกเลิก</button><button type="submit" class="btn primary">บันทึกข้อมูล</button></div></form>`);
+      modal((id?'แก้ไข':'เพิ่ม')+' '+schema.label,`<form id="record-form"><div class="form-grid">${fields.join('')}</div>${shipmentStockNote}<div class="form-actions">${id&&canDeleteModule(module)?`<button type="button" class="btn danger" id="delete-record">ลบข้อมูล</button>`:''}<button type="button" class="btn" id="cancel-modal">ยกเลิก</button><button type="submit" class="btn primary">บันทึกข้อมูล</button></div></form>`);
       $('#cancel-modal').onclick=closeModal;
       const formEl=$('#record-form');
       wireRelationSearch(formEl);
@@ -1902,7 +1947,7 @@
           <div class="donor-kpi-card highlight">
             <div class="donor-kpi-label">ยอดบริจาคสะสม (Lifetime Value)</div>
             <div class="donor-kpi-val">${money(s.confirmed_satang)}</div>
-            <div class="donor-kpi-sub">ยืนยันแล้ว ${num(s.confirmed_donations)} รายการ${s.pending_satang?` · รอตรวจ ${money(s.pending_satang)}`:''}</div>
+            <div class="donor-kpi-sub">รวมทั้งหมด ${num(s.total_donations)} รายการ</div>
           </div>
           <div class="donor-kpi-card">
             <div class="donor-kpi-label">วันที่บริจาคล่าสุด</div>
@@ -1931,12 +1976,10 @@
             <div class="timeline-card-main">
               <div class="timeline-card-title">
                 <span>${esc(d.campaign_name)}</span>
-                ${humanValue('status',d.status,state.modules.donations?.fields?.status)}
+                ${d.hadeeya_status?humanValue('hadeeya_status',d.hadeeya_status,state.modules.donations?.fields?.hadeeya_status):''}
               </div>
               <div class="timeline-card-sub">
                 <span>📅 วันที่บริจาค: ${esc(dateDisplay(d.donated_at||d.created_at))}</span>
-                <span>ช่องทาง: ${esc({bank:'โอนเงิน',cash:'เงินสด',other:'อื่น ๆ'}[d.channel]||d.channel||'—')}</span>
-                ${d.barcode?`<span>Barcode: ${esc(d.barcode)}</span>`:''}
                 <span>ผู้รับแจ้ง: ${esc(d.receiver_name||'—')}</span>
               </div>
             </div>
@@ -2720,8 +2763,8 @@
     const activeProvinces=(a.by_province||[]).filter(p=>p.province&&p.province!=='ไม่ระบุจังหวัด');
     const activeRegions=(a.by_region||[]).filter(r=>r.region!=='unknown'&&(Number(r.amount_satang)||0)>0);
     const stats=[
-      ['ยอดบริจาคยืนยันแล้ว',money(a.confirmed_satang),'donations',`${num(a.confirmed_count||0)} บิลยืนยัน · เฉลี่ย ${money(a.avg_donation_satang||0)}/บิล`],
-      ['ยอดบริจาครอตรวจสอบ',money(a.pending_satang||0),'donations',`${num(a.donation_status?.pending||0)} รายการรอตรวจสอบ`],
+      ['ยอดบริจาครวมทั้งหมด',money(a.confirmed_satang),'donations',`รวม ${num(a.confirmed_count||0)} รายการบริจาค`],
+      ['ค่าเฉลี่ยต่อรายการบริจาค',money(a.avg_donation_satang||0),'donations',`คำนวณจาก ${num(a.confirmed_count||0)} รายการ`],
       ['ผู้บริจาคที่ร่วมบริจาค',`${num(a.unique_donors_count||0)} คน`,'contacts',`จากฐานสมาชิกทั้งหมด ${num(c.contacts||0)} คน`],
       ['พื้นที่ผู้บริจาคทั่วประเทศ',`${num(activeProvinces.length)} จังหวัด`,'campaigns',`ครอบคลุม ${num(activeRegions.length)} ภูมิภาค`]
     ];
@@ -3387,8 +3430,6 @@
             <label class="check-row"><input id="ai-enabled-check" type="checkbox" name="enabled" value="1" ${aiCfg.enabled||!aiCfg.has_key?'checked':''}> <span>เปิดใช้งานระบบ AI ช่วยค้นหาและแก้คำผิดอัตโนมัติบนแถบค้นหาด้านบน</span></label>
             <label class="check-row"><input id="ai-fallback-check" type="checkbox" name="auto_fallback" value="1" ${aiCfg.auto_fallback!==false?'checked':''}> <span>สลับไปใช้โมเดลสำรองอัตโนมัติ (Auto-Fallback) เมื่อโควต้าโมเดลหลักเต็ม</span></label>
           </div>
-          <div id="ai-quota-wrap">${renderQuotaCard(aiCfg.usage, aiCfg.model)}</div>
-          <div class="secondary-note" style="margin-bottom:12px"><strong>หมายเหตุเรื่องการดึงโควต้าจาก Google AI Studio:</strong> Google ไม่ได้เปิด Public API ให้ดึงหน้าตาราง Rate Limit โดยตรงด้วย API Key ธรรมดา แต่จะส่ง <code>usageMetadata (จำนวน Tokens)</code> กลับมาทุกครั้งที่เรียกใช้งาน ระบบนี้จึงทำหน้าที่<strong>นับและคำนวณโควต้าที่ใช้ไป/คงเหลือ (RPD, RPM, TPM) ของแต่ละโมเดลให้อัตโนมัติ</strong>ตามเกณฑ์ของ Google AI Studio ครับ</div>
           <div class="form-actions" style="margin-top:10px">${aiCfg.has_key?`<button type="button" class="btn danger" id="clear-ai-key">ลบ API Key</button>`:''}<button type="button" id="save-ai-btn" class="btn primary">✦ บันทึกตั้งค่า Gemini AI</button></div>
         </div>
       </section>`:''}
