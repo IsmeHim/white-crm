@@ -110,6 +110,7 @@ final class Schema {
             'tasks'=>['label'=>'Call Center / งานติดตาม','icon'=>'clipboard-list','prefix'=>'tsk','fields'=>[
                 'title'=>['label'=>'หัวข้องานติดตาม','type'=>'text','required'=>true,'placeholder'=>'เช่น โทรขอบคุณและสอบถามที่อยู่จัดส่งฮาดียะห์'],
                 'contact_id'=>['label'=>'สมาชิก / ผู้บริจาคที่ต้องติดต่อ','type'=>'relation','module'=>'contacts','placeholder'=>'คลิกเพื่อเลือก หรือพิมพ์ชื่อ/เบอร์โทรสมาชิก…'],
+                'donation_id'=>['label'=>'อ้างอิงรายการบริจาค','type'=>'relation','module'=>'donations','placeholder'=>'คลิกเพื่อเลือกยอดบริจาคที่เกี่ยวข้อง (ถ้ามี)…'],
                 'assigned_to'=>['label'=>'เจ้าหน้าที่ผู้รับผิดชอบ','type'=>'relation','module'=>'users','placeholder'=>'คลิกเพื่อเลือกพนักงานผู้รับผิดชอบ…'],
                 'due_date'=>['label'=>'วันที่กำหนดติดตาม','type'=>'date'],
                 'priority'=>['label'=>'ระดับความสำคัญ','type'=>'select','options'=>['normal'=>'ทั่วไป','high'=>'สูง','urgent'=>'เร่งด่วน'],'placeholder'=>'— เลือกระดับความสำคัญ —'],

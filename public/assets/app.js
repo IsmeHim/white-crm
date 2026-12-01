@@ -39,7 +39,7 @@
   }
   const icons = {dashboard:'◫',wallboard:'▣',contacts:'♙',categories:'◇',campaigns:'▦',receivers:'☎',donations:'♥',hadeeya:'◈',stock_lots:'▤',inventory_moves:'⇄',delivery_companies:'▱',shipments:'▰',tasks:'☷',feedback:'☏',announcements:'◉',reports:'▥',users:'♟',audit:'◷',settings:'⚙'};
   const groups = [ ['ภาพรวม',['dashboard','wallboard','reports']], ['จัดการ CRM',['contacts','campaigns','categories','donations','receivers']], ['คลังและจัดส่ง',['hadeeya','stock_lots','inventory_moves','shipments','delivery_companies']], ['ติดตามและสื่อสาร',['tasks','feedback','announcements']], ['ตั้งค่าระบบ',['users','audit','settings']] ];
-  const state={modules:{},roles:{},user:null,module:'dashboard',page:1,q:'',status:'',dateFrom:'',dateTo:'',datePreset:'all',options:{},optionItems:{},table:null};
+  const state={modules:{},roles:{},user:null,module:'dashboard',page:1,q:'',status:'',taskQueue:'open_all',dateFrom:'',dateTo:'',datePreset:'all',options:{},optionItems:{},table:null};
   const thaiProvinces=['กระบี่','กาญจนบุรี','กาฬสินธุ์','กำแพงเพชร','ขอนแก่น','จันทบุรี','ฉะเชิงเทรา','ชลบุรี','ชัยนาท','ชัยภูมิ','ชุมพร','เชียงราย','เชียงใหม่','ตรัง','ตราด','ตาก','นครนายก','นครปฐม','นครพนม','นครราชสีมา','นครศรีธรรมราช','นครสวรรค์','นนทบุรี','นราธิวาส','น่าน','บึงกาฬ','บุรีรัมย์','ปทุมธานี','ประจวบคีรีขันธ์','ปราจีนบุรี','ปัตตานี','พระนครศรีอยุธยา','พะเยา','พังงา','พัทลุง','พิจิตร','พิษณุโลก','เพชรบุรี','เพชรบูรณ์','แพร่','ภูเก็ต','มหาสารคาม','มุกดาหาร','แม่ฮ่องสอน','ยโสธร','ยะลา','ร้อยเอ็ด','ระนอง','ระยอง','ราชบุรี','ลพบุรี','ลำปาง','ลำพูน','เลย','ศรีสะเกษ','สกลนคร','สงขลา','สตูล','สมุทรปราการ','สมุทรสงคราม','สมุทรสาคร','สระแก้ว','สระบุรี','สิงห์บุรี','สุโขทัย','สุพรรณบุรี','สุราษฎร์ธานี','สุรินทร์','หนองคาย','หนองบัวลำภู','อ่างทอง','อำนาจเจริญ','อุดรธานี','อุตรดิตถ์','อุทัยธานี','อุบลราชธานี'];
   function detectThaiProvince(text){
     if(!text)return '';
@@ -158,7 +158,7 @@
   const btn=(title,action,cls='')=>`<button class="btn ${cls}" data-action="${action}">${title}</button>`;
   function navigate(module,replace=false){
     if(!roleAllows(module)){toast('ไม่มีสิทธิ์เข้าถึงโมดูลนี้',true);return;}
-    state.module=module;state.page=1;state.q='';state.status='';state.dateFrom='';state.dateTo='';state.datePreset='all';state.options={};closeSidebar();
+    state.module=module;state.page=1;state.q='';state.status='';state.taskQueue='open_all';state.dateFrom='';state.dateTo='';state.datePreset='all';state.options={};closeSidebar();
     if(!replace)history.pushState({module},'',`?module=${encodeURIComponent(module)}`);makeNav();render();
   }
   let wbCleanupFn = null;
@@ -1286,8 +1286,32 @@
   }
   function humanValue(column,value,field,row=null,module=null,canWrite=false){
     if(module==='tasks' && column==='contact_phone'){
-      const phone=row?.contact_id?(state.optionItems?.contacts?.[row.contact_id]?.phone||''):'';
-      return phone?`<a href="tel:${esc(phone)}" style="font-weight:750;color:var(--accent-text);text-decoration:none" title="คลิกเพื่อโทร">${esc(phone)}</a>`:'<span class="cell-muted">—</span>';
+      const phone=row?.contact_phone || (row?.contact_id?(state.optionItems?.contacts?.[row.contact_id]?.phone||''):'');
+      return phone?`<a class="cc-tel-link" href="tel:${esc(phone)}" title="คลิกเพื่อโทรออก">📞 ${esc(phone)}</a>`:'<span class="cell-muted">—</span>';
+    }
+    if(module==='tasks' && column==='title' && row){
+      const badges=[];
+      if(row.is_returned)badges.push(`<span class="cc-tag red">📦 พัสดุตีกลับ</span>`);
+      if(row.missing_address)badges.push(`<span class="cc-tag warn">📍 ขาดที่อยู่จัดส่ง</span>`);
+      else if(row.contact_province)badges.push(`<span class="cc-tag ok">📍 จ.${esc(row.contact_province)}</span>`);
+      else if(row.contact_address)badges.push(`<span class="cc-tag ok">📍 มีที่อยู่แล้ว</span>`);
+
+      if(row.missing_hadeeya)badges.push(`<span class="cc-tag warn">🎁 รอถามข้อมูลฮาดียะห์</span>`);
+      else if(row.hadeeya_status==='receive' && row.hadeeya_name){
+        badges.push(`<span class="cc-tag gift">🎁 ${esc(row.hadeeya_name)}${Number(row.hadeeya_qty||1)>1?` x${num(row.hadeeya_qty)}`:''}</span>`);
+      } else if(row.hadeeya_status==='none' && row.resolved_donation_id){
+        badges.push(`<span class="cc-tag muted">ไม่รับฮาดียะห์</span>`);
+      }
+
+      if(row.shipment_status==='preparing')badges.push(`<span class="cc-tag ok">📦 เตรียมจัดส่งแล้ว</span>`);
+      else if(row.shipment_status==='shipped')badges.push(`<span class="cc-tag ok">🚚 จัดส่งแล้ว</span>`);
+      else if(row.shipment_status==='delivered')badges.push(`<span class="cc-tag ok">✓ รับสำเร็จ</span>`);
+
+      if(row.donation_barcode){
+        badges.push(`<span class="cc-tag muted">${esc(row.donation_barcode)} · ${money(row.donation_amount_satang||0)}</span>`);
+      }
+      const titleStr=String(value||'—');
+      return `<div class="cc-row-title">${esc(titleStr.length>65?titleStr.slice(0,65)+'…':titleStr)}</div>${badges.length?`<div class="cc-row-badges">${badges.join('')}</div>`:''}`;
     }
     if(value===null||value===undefined||value==='')return '<span class="cell-muted">—</span>';
     if(['proof_file_id','cover_file_id'].includes(column))return `<a class="btn small" href="?api=file&id=${encodeURIComponent(value)}" target="_blank" rel="noopener">⇩ ดาวน์โหลดไฟล์</a>`;
@@ -1368,6 +1392,10 @@
       }
       return acts;
     }
+    if(m==='tasks'){
+      const mainBtn=canWrite?`<button type="button" class="btn small primary" data-cc-open="${esc(row.id)}" title="เปิดหน้าต่างโทรสอบถาม แก้ไขที่อยู่/ฮาดียะห์ และบันทึกผลการโทร">📞 ${row.status==='done'?'ดู/แก้ไขข้อมูล':'โทร & แก้ไขข้อมูล'}</button>`:'';
+      return `${mainBtn}<button class="btn small" data-view="${esc(row.id)}">ดูข้อมูล</button>${canWrite?`<button class="btn small ghost" data-edit="${esc(row.id)}">แก้ไขงาน</button>`:''}`;
+    }
     return `${quickActionBtn(m,row,canWrite)}<button class="btn small" data-view="${esc(row.id)}">${m==='contacts'?'♙ ดูโปรไฟล์ 360°':'ดูข้อมูล'}</button>${canWrite?`<button class="btn small ghost" data-edit="${esc(row.id)}">แก้ไข</button>`:''}`;
   }
   async function updateQuickStatus(module,id,field,value,el=null){
@@ -1388,6 +1416,7 @@
     const r=await api('module',{
       module:m,q:state.q,page:state.page,limit:20,
       ...(state.status?{status:state.status}:{}),
+      ...(m==='tasks'&&state.taskQueue?{queue:state.taskQueue}:{}),
       ...(showDateFilter&&state.dateFrom?{date_from:state.dateFrom}:{}),
       ...(showDateFilter&&state.dateTo?{date_to:state.dateTo}:{})
     });
@@ -1397,6 +1426,21 @@
     const actions=canWrite?btn('＋ เพิ่มข้อมูล','new'):'';
     let filter='';if(schema.fields.status?.options)filter=`<select class="filter-select" id="status-filter" aria-label="กรองสถานะ"><option value="">ทุกสถานะ</option>${Object.entries(schema.fields.status.options).map(([k,v])=>`<option value="${esc(k)}" ${state.status===k?'selected':''}>${esc(v)}</option>`).join('')}</select>`;
     const columns=schema.columns||['id','created_at'];
+    const qc=r.queue_counts||{};
+    const taskQueueBar=(m==='tasks')?`<div class="cc-queue-bar">
+      <div class="cc-queue-tabs" role="tablist" aria-label="ตัวกรองคิวงาน Call Center">
+        ${[
+          ['open_all','📋 งานค้างต้องโทร',qc.open_all??0,''],
+          ['need_address','📍 ขาดที่อยู่จัดส่ง',qc.need_address??0,(qc.need_address>0?'warn':'')],
+          ['need_hadeeya','🎁 รอถามฮาดียะห์',qc.need_hadeeya??0,(qc.need_hadeeya>0?'warn':'')],
+          ['returned','📦 พัสดุตีกลับ',qc.returned??0,(qc.returned>0?'danger':'')],
+          ['retry','🔄 โทรไม่ติด / นัดโทรกลับ',qc.retry??0,''],
+          ['done','✓ เสร็จสิ้นแล้ว',qc.done??0,''],
+          ['all','ทั้งหมด',qc.all??0,'']
+        ].map(([key,lbl,cnt,cntCls])=>`<button type="button" class="cc-queue-tab ${state.taskQueue===key?'active':''}" data-cc-queue="${key}">${esc(lbl)} <span class="cc-queue-count ${cntCls}">${num(cnt)}</span></button>`).join('')}
+      </div>
+      ${canWrite?`<button type="button" class="btn small" id="btn-cc-sync" title="สแกนหารายการบริจาคที่ยังไม่มีที่อยู่หรือยังไม่ได้ระบุฮาดียะห์เข้าคิวโทรอัตโนมัติ">⚡ ดึงเคสข้อมูลไม่ครบเข้าคิว</button>`:''}
+    </div>`:'';
     const donationSummaryStrip=(m==='donations')?`<div class="filter-summary-strip">
       <div><strong>📊 สรุปยอดบริจาคตามตัวกรองปัจจุบัน</strong> <span class="muted">(${state.dateFrom||state.dateTo?`วันที่ ${esc(state.dateFrom||'เริ่มต้น')} ถึง ${esc(state.dateTo||'ปัจจุบัน')}`:'ทุกช่วงเวลา'})</span></div>
       <div class="filter-summary-metrics">
@@ -1415,11 +1459,11 @@
       <div class="batch-bar-right">
         <button type="button" class="btn primary btn-batch-print" id="btn-batch-print" disabled title="เลือกรายการจากตารางแล้วสั่งพิมพ์พร้อมกัน">🖨 พิมพ์ใบปะหน้าชุดที่เลือก (<span id="batch-count-num">0</span>)</button>
         <button type="button" class="btn" id="btn-print-all-preparing" title="ดึงรายการที่สถานะ 'เตรียมจัดส่ง' ทั้งหมดในระบบมาพิมพ์ทันที">🏷 พิมพ์รายการค้างส่งทั้งหมดในระบบ</button>
-        ${canWrite?`<button type="button" class="btn" id="btn-import-tracking" title="นำเข้าเลขพัสดุจากไฟล์ CSV หรือคัดลอกจาก Excel ขนส่งเพื่ออัปเดตเป็นชุด">📥 นำเข้าเลขพัสดุ (CSV)</button>`:''}
       </div>
     </div>`:'';
     $('#page-content').innerHTML=header('MANAGEMENT / '+m.toUpperCase(),schema.label,'จัดการข้อมูลพร้อมระบบค้นหาและบันทึกประวัติการเปลี่ยนแปลง',actions)+
       (showDateFilter?renderDateFilterBar():'')+
+      taskQueueBar+
       donationSummaryStrip+
       shipmentBatchBar+
       `<div class="toolbar"><div class="toolbar-left"><input id="search-records" class="search-input" type="search" value="${esc(state.q)}" placeholder="ค้นหาชื่อ รหัส หรือรายละเอียด…" aria-label="ค้นหา">${filter}</div><div class="toolbar-right" style="display:flex;gap:8px">${roleAllows('reports')?btn('⇩ ส่งออก CSV','export'):''}</div></div><section class="panel table-panel"><div class="table-header"><div><h3>รายการทั้งหมด</h3><p>พบ ${num(r.total)} รายการ</p></div><span class="pill">หน้า ${num(r.page)} / ${num(r.pages)}</span></div><div class="table-wrap"><table><thead><tr>${m==='shipments'?`<th class="cell-check"><input type="checkbox" id="chk-all-shipments" class="chk-header" title="เลือกทั้งหมดในหน้านี้" aria-label="เลือกทั้งหมด"></th>`:''}${columns.map(col=>`<th>${esc(schema.fields[col]?.label||({created_at:'วันที่สร้าง',updated_at:'อัปเดต',contact_phone:'เบอร์โทรลูกค้า'}[col]||col))}</th>`).join('')}<th>จัดการ</th></tr></thead><tbody>${r.items.length?r.items.map(row=>`<tr>${m==='shipments'?`<td class="cell-check"><input type="checkbox" class="chk-ship-row" data-id="${esc(row.id)}" data-status="${esc(row.status||'')}" aria-label="เลือกรายการ ${esc(row.id)}"></td>`:''}${columns.map((col,i)=>`<td class="${i===0?'cell-primary':''}">${humanValue(col,row[col],schema.fields[col],row,m,canWrite)}</td>`).join('')}<td><div class="table-actions">${rowActionButtons(m,row,canWrite)}</div></td></tr>`).join(''):`<tr><td colspan="${columns.length+1+(m==='shipments'?1:0)}"><div class="empty"><div class="empty-icon">☷</div><h3>ไม่พบข้อมูล</h3><p>ลองค้นหาด้วยคำอื่น ปรับช่วงวันที่ หรือเพิ่มรายการใหม่</p></div></td></tr>`}</tbody></table></div><div class="table-footer"><span>${r.total?`แสดง ${(r.page-1)*20+1}–${Math.min(r.total,r.page*20)} จาก ${num(r.total)}`:'ไม่มีรายการ'}</span><div class="pagination"><button id="prev-page" class="btn small" ${r.page<=1?'disabled':''}>ก่อนหน้า</button><button id="next-page" class="btn small" ${r.page>=r.pages?'disabled':''}>ถัดไป</button></div></div></section>`;
@@ -1449,6 +1493,25 @@
     document.querySelectorAll('[data-qact-id]').forEach(btn=>btn.addEventListener('click',()=>{
       updateQuickStatus(m,btn.dataset.qactId,'status',btn.dataset.qactVal,btn);
     }));
+    document.querySelectorAll('[data-cc-queue]').forEach(tab=>tab.addEventListener('click',()=>{
+      state.taskQueue=tab.dataset.ccQueue;
+      if(state.taskQueue==='done' && state.status && state.status!=='done')state.status='';
+      state.page=1;
+      render();
+    }));
+    document.querySelectorAll('[data-cc-open]').forEach(b=>b.addEventListener('click',()=>openCallCenterModal(b.dataset.ccOpen)));
+    $('#btn-cc-sync')?.addEventListener('click',async e=>{
+      const btnEl=e.currentTarget;
+      btnEl.disabled=true;
+      try{
+        const res=await api('callcenter-sync',{},'POST',{});
+        toast(res.message||'ซิงค์คิวงานเรียบร้อย');
+        render();
+      }catch(err){
+        toast(err.message,true);
+        btnEl.disabled=false;
+      }
+    });
 
     if(m==='shipments'){
       const chkAll=$('#chk-all-shipments');
@@ -1500,10 +1563,314 @@
       $('#btn-print-all-preparing')?.addEventListener('click',()=>{
         openShippingLabels({preparing:1});
       });
+    }
+  }
+  async function openCallCenterModal(taskId,overrideDonationId='',draftOverride=null){
+    if(!roleAllows('tasks',true)){toast('ไม่มีสิทธิ์แก้ไขงานติดตาม',true);return;}
+    try{
+      const ctx=await api('callcenter-context',{task_id:taskId,...(overrideDonationId?{donation_id:overrideDonationId}:{})});
+      const task=ctx.task||{};
+      const contact=ctx.contact||null;
+      const donation=ctx.donation||null;
+      const contactDonations=ctx.contact_donations||[];
+      const existingShip=ctx.existing_shipment||null;
+      const hadeeyaItems=ctx.hadeeya_items||[];
 
-      $('#btn-import-tracking')?.addEventListener('click',()=>{
-        openBatchImportTrackingModal();
+      const cName=draftOverride?.name ?? (contact?.name||'');
+      const cPhone=draftOverride?.phone ?? (contact?.phone||'');
+      const cAddress=draftOverride?.address ?? (contact?.address||'');
+      const cProvince=draftOverride?.province ?? (contact?.province||'');
+      const taskNote=draftOverride?.note ?? (task.note||'');
+
+      let selectedHStatus='';
+      if(!donation){
+        selectedHStatus='none';
+      } else if(donation.hadeeya_status==='receive' || donation.hadeeya_id){
+        selectedHStatus='receive';
+      } else if(donation.hadeeya_status==='none'){
+        selectedHStatus='none';
+      } else {
+        selectedHStatus='';
+      }
+      const initialHId=donation?.hadeeya_id || (hadeeyaItems[0]?.id||'');
+      const initialHQty=Math.max(1,Number(donation?.hadeeya_qty||1));
+
+      const addDaysIso=n=>{const d=new Date();d.setDate(d.getDate()+n);return fmtIsoDate(d);};
+      const todayIso=fmtIsoDate(new Date());
+      const defaultCallbackDate=(task.status==='callback' && task.due_date && task.due_date>=todayIso)?task.due_date:addDaysIso(1);
+
+      const shipStatusLabel={preparing:'เตรียมจัดส่ง',shipped:'จัดส่งแล้ว',delivered:'รับสำเร็จ',returned:'พัสดุตีกลับ'}[existingShip?.status||'']||'';
+      const headerBadges=[];
+      if(!cAddress.trim())headerBadges.push(`<span class="cc-tag warn">📍 ยังไม่มีที่อยู่จัดส่ง</span>`);
+      else headerBadges.push(`<span class="cc-tag ok">📍 มีที่อยู่แล้ว${cProvince?` (จ.${esc(cProvince)})`:''}</span>`);
+      if(donation){
+        if(selectedHStatus==='')headerBadges.push(`<span class="cc-tag warn">🎁 รอถามความต้องการฮาดียะห์</span>`);
+        else if(selectedHStatus==='receive')headerBadges.push(`<span class="cc-tag gift">🎁 ขอรับฮาดียะห์</span>`);
+        else headerBadges.push(`<span class="cc-tag muted">ไม่รับฮาดียะห์</span>`);
+      }
+      if(existingShip){
+        headerBadges.push(`<span class="cc-tag ${existingShip.status==='returned'?'red':'ok'}">📦 ใบจัดส่งเดิม: ${esc(shipStatusLabel)}</span>`);
+      }
+
+      const shipHintHtml=existingShip
+        ? (existingShip.status==='returned'
+            ? `📦 <strong>พัสดุเดิมตีกลับ${existingShip.tracking_no?` (${esc(existingShip.tracking_no)})`:''}:</strong> เมื่อบันทึกปิดงาน ระบบจะอัปเดตที่อยู่ใหม่ลงใบจัดส่งเดิม ปรับสถานะกลับเป็น <em>เตรียมจัดส่ง</em> และตัดสต็อกส่งซ้ำให้อัตโนมัติ (ไม่สร้างใบซ้ำ)`
+            : `ℹ️ <strong>มีใบจัดส่งเดิมอยู่แล้ว (#${esc(String(existingShip.id).slice(0,10))} · ${esc(shipStatusLabel)}):</strong> ระบบจะอัปเดตที่อยู่และรายการฮาดียะห์ใหม่ลงใบจัดส่งเดิมแทน ไม่สร้างรายการซ้ำ`)
+        : `✨ <strong>ระบบอัตโนมัติ:</strong> เมื่อกดบันทึกปิดงาน ระบบจะสร้างรายการ <em>เตรียมจัดส่ง</em> ในเมนูการจัดส่ง พร้อมตัดสต็อกคลังสินค้าแบบ FIFO ให้อัตโนมัติทันที`;
+
+      const donStripHtml=donation?`<div class="cc-don-strip">
+        <div class="cc-don-strip-info">
+          <span>🧾 <strong>ยอดบริจาคอ้างอิง:</strong> ${esc(donation.barcode||donation.id.slice(0,10))}</span>
+          <span>· ยอด <strong>${money(donation.amount_satang||0)}</strong></span>
+          ${ctx.campaign_name?`<span>· โครงการ <strong>${esc(ctx.campaign_name)}</strong></span>`:''}
+          <span>· วันที่ ${esc(dateDisplay(donation.donated_at||donation.created_at))}</span>
+        </div>
+        ${contactDonations.length>1?`<div class="cc-don-switcher">
+          <label for="cc-donation-select">สลับยอดบริจาค:</label>
+          <select id="cc-donation-select">
+            ${contactDonations.map(d=>`<option value="${esc(d.id)}" ${d.id===donation.id?'selected':''}>${esc(d.barcode)} · ${money(d.amount_satang)} (${esc(dateDisplay(d.donated_at))})</option>`).join('')}
+          </select>
+        </div>`:''}
+      </div>`:`<div class="cc-don-strip"><div class="cc-don-strip-info"><span class="muted">ℹ️ งานติดตามนี้ยังไม่มีรายการบริจาคอ้างอิง (สามารถอัปเดตข้อมูลและที่อยู่โปรไฟล์สมาชิกแล้วปิดงานได้)</span></div></div>`;
+
+      const html=`
+        <div class="cc-donor-banner">
+          <div class="cc-donor-main">
+            <h4>${esc(cName||'ผู้บริจาค')}</h4>
+            <div class="cc-donor-sub">${esc(task.title||'งานติดตาม Call Center')}</div>
+            <div class="cc-row-badges">${headerBadges.join('')}</div>
+          </div>
+          ${cPhone?`<a class="cc-call-hero" id="cc-hero-tel" href="tel:${esc(cPhone)}">📞 โทร ${esc(cPhone)}</a>`:`<span class="cc-tag warn">⚠️ ยังไม่มีเบอร์โทรศัพท์</span>`}
+        </div>
+        ${donStripHtml}
+        <form id="cc-resolve-form" novalidate>
+          <div class="cc-form-cols">
+            <div class="cc-card">
+              <div class="cc-card-head">
+                <h4>1. ข้อมูลสมาชิก & ที่อยู่จัดส่ง</h4>
+                <span class="opt-tag">อัปเดตลงเมนูสมาชิก</span>
+              </div>
+              <div class="cc-inline-fields">
+                <label class="form-field">
+                  <span class="field-title">ชื่อ-นามสกุลผู้รับ</span>
+                  <input type="text" id="cc-con-name" value="${esc(cName)}" placeholder="ชื่อผู้บริจาค / ผู้รับพัสดุ" ${!contact?'disabled':''}>
+                </label>
+                <label class="form-field">
+                  <span class="field-title">เบอร์โทรศัพท์</span>
+                  <input type="tel" id="cc-con-phone" value="${esc(cPhone)}" placeholder="08X-XXX-XXXX" ${!contact?'disabled':''}>
+                </label>
+              </div>
+              <label class="form-field">
+                <span class="field-title">ที่อยู่จัดส่งพัสดุ <span class="req-star" id="cc-addr-req">*</span></span>
+                <textarea id="cc-con-address" rows="3" placeholder="บ้านเลขที่ หมู่ ซอย ถนน ตำบล/แขวง อำเภอ/เขต รหัสไปรษณีย์ (พิมพ์จังหวัดแล้วระบบดึงให้อัตโนมัติ)" ${!contact?'disabled':''}>${esc(cAddress)}</textarea>
+              </label>
+              <label class="form-field">
+                <span class="field-title">จังหวัด <span class="opt-tag">(ตรวจจับอัตโนมัติจากที่อยู่)</span></span>
+                <input type="text" id="cc-con-province" value="${esc(cProvince)}" placeholder="เช่น ปัตตานี, ยะลา, กรุงเทพมหานคร" ${!contact?'disabled':''}>
+              </label>
+            </div>
+
+            <div class="cc-card">
+              <div class="cc-card-head">
+                <h4>2. ความประสงค์ฮาดียะห์ & บันทึกการโทร</h4>
+                <span class="opt-tag">อัปเดตบริจาค + จัดส่ง</span>
+              </div>
+              <div class="cc-choice-row" role="radiogroup" aria-label="ความประสงค์รับฮาดียะห์">
+                <button type="button" class="cc-choice-btn ${selectedHStatus==='receive'?'active-receive':''}" data-hchoice="receive" ${!donation?'disabled':''}>
+                  <strong>🎁 ขอรับของฮาดียะห์</strong>
+                  <small>สร้าง/อัปเดตใบจัดส่ง + ตัดสต็อก</small>
+                </button>
+                <button type="button" class="cc-choice-btn ${selectedHStatus==='none'?'active-none':''}" data-hchoice="none">
+                  <strong>✕ ไม่รับของฮาดียะห์</strong>
+                  <small>บริจาคอย่างเดียว ไม่ส่งพัสดุ</small>
+                </button>
+              </div>
+
+              <div id="cc-hadeeya-box" class="cc-hadeeya-box ${selectedHStatus==='receive'?'':'hidden'}">
+                <div class="cc-hadeeya-row">
+                  <label class="form-field">
+                    <span class="field-title">เลือกรายการฮาดียะห์ <span class="req-star">*</span></span>
+                    <select id="cc-hadeeya-id">
+                      <option value="">— เลือกของฮาดียะห์ —</option>
+                      ${hadeeyaItems.map(h=>`<option value="${esc(h.id)}" ${h.id===initialHId?'selected':''}>${esc(h.name)}${h.sku?` (${esc(h.sku)})`:''} · คงเหลือ ${num(h.stock_qty)} ${esc(h.unit||'ชิ้น')}</option>`).join('')}
+                    </select>
+                  </label>
+                  <label class="form-field">
+                    <span class="field-title">จำนวน (ชิ้น)</span>
+                    <input type="number" id="cc-hadeeya-qty" min="1" max="9999" value="${esc(initialHQty)}">
+                  </label>
+                </div>
+                <div class="cc-ship-hint">${shipHintHtml}</div>
+              </div>
+
+              <label class="form-field">
+                <span class="field-title">บันทึกผลการโทร / หมายเหตุเพิ่มเติม</span>
+                <textarea id="cc-task-note" rows="2" placeholder="เช่น รับสายแล้ว ยืนยันที่อยู่จัดส่งเรียบร้อย / ฝากส่งช่วงเช้า…">${esc(taskNote)}</textarea>
+              </label>
+            </div>
+          </div>
+
+          <div id="cc-callback-drawer" class="cc-callback-drawer hidden">
+            <div class="cc-callback-left">
+              <span>📅 เลือกวันนัดโทรกลับ:</span>
+              <input type="date" id="cc-callback-date" value="${esc(defaultCallbackDate)}" min="${esc(todayIso)}">
+              <button type="button" class="btn small ghost" data-cb-offset="1">พรุ่งนี้</button>
+              <button type="button" class="btn small ghost" data-cb-offset="3">+3 วัน</button>
+              <button type="button" class="btn small ghost" data-cb-offset="7">สัปดาห์หน้า</button>
+            </div>
+            <button type="button" class="btn small primary" id="btn-cc-confirm-callback">✓ ยืนยันนัดโทรกลับ</button>
+          </div>
+
+          <div class="cc-outcome-footer">
+            <div class="cc-outcome-left">
+              <button type="button" class="btn cc-btn-retry" id="btn-cc-no-answer" title="เปลี่ยนสถานะเป็น โทรไม่ติด / ไม่รับสาย เพื่อเก็บไว้โทรซ้ำ">📵 โทรไม่ติด (ไว้โทรซ้ำ)</button>
+              <button type="button" class="btn cc-btn-callback" id="btn-cc-toggle-callback" title="เลือกวันนัดหมายเพื่อโทรกลับภายหลัง">📅 นัดโทรกลับ</button>
+            </div>
+            <div class="cc-outcome-right">
+              <button type="button" class="btn" id="btn-cc-cancel">ยกเลิก</button>
+              <button type="submit" class="btn primary cc-btn-complete" id="btn-cc-complete">✓ บันทึกข้อมูลและปิดงาน</button>
+            </div>
+          </div>
+        </form>
+      `;
+
+      modal('📞 โทรติดตาม & อัปเดตข้อมูลผู้บริจาคครบวงจร',html,true);
+
+      const formEl=$('#cc-resolve-form');
+      const nameEl=$('#cc-con-name',formEl);
+      const phoneEl=$('#cc-con-phone',formEl);
+      const addrEl=$('#cc-con-address',formEl);
+      const provEl=$('#cc-con-province',formEl);
+      const addrReqEl=$('#cc-addr-req',formEl);
+      const hadeeyaBox=$('#cc-hadeeya-box',formEl);
+      const hadeeyaIdEl=$('#cc-hadeeya-id',formEl);
+      const hadeeyaQtyEl=$('#cc-hadeeya-qty',formEl);
+      const noteEl=$('#cc-task-note',formEl);
+      const cbDrawer=$('#cc-callback-drawer',formEl);
+      const cbDateEl=$('#cc-callback-date',formEl);
+
+      const syncChoiceUI=()=>{
+        formEl.querySelectorAll('[data-hchoice]').forEach(b=>{
+          const k=b.dataset.hchoice;
+          b.classList.toggle('active-receive',k==='receive' && selectedHStatus==='receive');
+          b.classList.toggle('active-none',k==='none' && selectedHStatus==='none');
+        });
+        hadeeyaBox?.classList.toggle('hidden',selectedHStatus!=='receive');
+        addrReqEl?.classList.toggle('hidden',selectedHStatus!=='receive');
+      };
+      syncChoiceUI();
+
+      formEl.querySelectorAll('[data-hchoice]').forEach(b=>b.addEventListener('click',()=>{
+        selectedHStatus=b.dataset.hchoice;
+        syncChoiceUI();
+      }));
+
+      phoneEl?.addEventListener('input',()=>{
+        applyPhoneMask(phoneEl);
+        const heroTel=$('#cc-hero-tel');
+        if(heroTel && phoneEl.value.trim()){
+          heroTel.href='tel:'+phoneEl.value.trim();
+          heroTel.textContent='📞 โทร '+phoneEl.value.trim();
+        }
       });
+      phoneEl?.addEventListener('blur',()=>{phoneEl.value=formatThaiPhone(phoneEl.value);});
+
+      addrEl?.addEventListener('input',()=>{
+        const detected=detectThaiProvince(addrEl.value);
+        if(detected && provEl)provEl.value=detected;
+      });
+
+      $('#cc-donation-select')?.addEventListener('change',e=>{
+        const nextDonId=e.target.value;
+        openCallCenterModal(taskId,nextDonId,{
+          name:nameEl?.value||'',
+          phone:phoneEl?.value||'',
+          address:addrEl?.value||'',
+          province:provEl?.value||'',
+          note:noteEl?.value||'',
+        });
+      });
+
+      $('#btn-cc-cancel',formEl)?.addEventListener('click',closeModal);
+
+      $('#btn-cc-toggle-callback',formEl)?.addEventListener('click',()=>{
+        cbDrawer?.classList.toggle('hidden');
+        if(!cbDrawer?.classList.contains('hidden'))cbDateEl?.focus();
+      });
+
+      formEl.querySelectorAll('[data-cb-offset]').forEach(chip=>chip.addEventListener('click',()=>{
+        if(cbDateEl)cbDateEl.value=addDaysIso(Number(chip.dataset.cbOffset||1));
+      }));
+
+      const submitOutcome=async(outcome,triggerBtn)=>{
+        if(outcome==='complete'){
+          if(!selectedHStatus){
+            toast('กรุณาเลือกผลการสอบถามว่า "ขอรับของฮาดียะห์" หรือ "ไม่รับของฮาดียะห์"',true);
+            return;
+          }
+          if(selectedHStatus==='receive'){
+            if(!hadeeyaIdEl?.value){
+              toast('กรุณาเลือกรายการของฮาดียะห์ที่ผู้บริจาคต้องการรับ',true);
+              hadeeyaIdEl?.focus();
+              return;
+            }
+            if(!addrEl?.value.trim()){
+              toast('กรุณากรอกที่อยู่จัดส่งพัสดุให้ครบถ้วนก่อนบันทึกปิดงาน',true);
+              addrEl?.focus();
+              return;
+            }
+          }
+        }
+        if(outcome==='callback' && !cbDateEl?.value){
+          toast('กรุณาเลือกวันที่นัดโทรกลับ',true);
+          cbDateEl?.focus();
+          return;
+        }
+
+        const allBtns=formEl.querySelectorAll('button');
+        allBtns.forEach(b=>{b.disabled=true;});
+        try{
+          const payload={
+            task_id:taskId,
+            outcome,
+            contact_id:contact?.id||'',
+            donation_id:donation?.id||'',
+            contact_name:nameEl?.value.trim()||'',
+            contact_phone:phoneEl?.value.trim()||'',
+            contact_address:addrEl?.value.trim()||'',
+            contact_province:provEl?.value.trim()||'',
+            hadeeya_status:selectedHStatus||'none',
+            hadeeya_id:selectedHStatus==='receive'?(hadeeyaIdEl?.value||''):'',
+            hadeeya_qty:selectedHStatus==='receive'?Math.max(1,Number(hadeeyaQtyEl?.value||1)):0,
+            due_date:cbDateEl?.value||'',
+            task_note:noteEl?.value.trim()||'',
+          };
+          const res=await api('callcenter-resolve',{},'POST',payload);
+          delete state.options.contacts;
+          delete state.optionItems.contacts;
+          delete state.options.donations;
+          delete state.optionItems.donations;
+          delete state.options.stock_lots;
+          delete state.optionItems.stock_lots;
+          delete state.options.shipments;
+          delete state.optionItems.shipments;
+          closeModal();
+          toast(res.message||'บันทึกผลการโทรเรียบร้อย');
+          render();
+        }catch(err){
+          toast(err.message,true);
+          allBtns.forEach(b=>{b.disabled=false;});
+        }
+      };
+
+      $('#btn-cc-no-answer',formEl)?.addEventListener('click',e=>submitOutcome('no_answer',e.currentTarget));
+      $('#btn-cc-confirm-callback',formEl)?.addEventListener('click',e=>submitOutcome('callback',e.currentTarget));
+      formEl.addEventListener('submit',e=>{
+        e.preventDefault();
+        submitOutcome('complete',$('#btn-cc-complete',formEl));
+      });
+    }catch(err){
+      toast(err.message,true);
     }
   }
   async function fieldHTML(k,field,value='',editing=false,forModule='',recordId=''){
@@ -2472,218 +2839,6 @@
     }catch(err){
       toast(err.message,true);
     }
-  }
-  async function openBatchImportTrackingModal(){
-    const couriers=state.optionItems?.delivery_companies||{};
-    const courierOptions=Object.values(couriers).map(c=>`<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
-    const today=new Date().toISOString().slice(0,10);
-
-    const parseTrackingInput=(raw)=>{
-      const lines=raw.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
-      const items=[];
-      const isTracking=t=>/^(TH\d|[A-Z]{2}\d{9}[A-Z]{2}|JT\w+|KEX\w+|KER\w+|SHP\w+|SPX\w+|\d{10,22})/i.test(t);
-
-      const cleanMatchKey=(str)=>{
-        const rcp=str.match(/RCP-[\w-]+/i);
-        if(rcp)return rcp[0];
-        const shp=str.match(/shp_[\w-]+/i);
-        if(shp)return shp[0];
-        const phone=str.match(/0[2-9][0-9-]{7,11}/);
-        if(phone)return phone[0];
-        return str.trim();
-      };
-
-      let pendingRef=null;
-      let pendingTracking=null;
-
-      for(let i=0;i<lines.length;i++){
-        const line=lines[i];
-        let parts=line.split(/[\t,;|]/).map(p=>p.trim()).filter(Boolean);
-        if(parts.length<2)parts=line.split(/\s+/).map(p=>p.trim()).filter(Boolean);
-
-        if(parts.length>=2){
-          let tracking='';
-          let match='';
-          const trkIdx=parts.findIndex(isTracking);
-          if(trkIdx!==-1){
-            tracking=parts[trkIdx];
-            const rest=parts.filter((_,idx)=>idx!==trkIdx);
-            match=rest.join(' ');
-          } else {
-            match=parts.join(' ');
-          }
-
-          if(tracking && match){
-            items.push({tracking_no:tracking,match:cleanMatchKey(match)});
-            pendingRef=null;pendingTracking=null;
-            continue;
-          } else {
-            if(pendingTracking){
-              items.push({tracking_no:pendingTracking,match:cleanMatchKey(match)});
-              pendingTracking=null;
-              continue;
-            } else {
-              pendingRef=match;
-              continue;
-            }
-          }
-        }
-
-        const single=parts[0]||line;
-        if(isTracking(single)){
-          if(pendingRef){
-            items.push({tracking_no:single,match:cleanMatchKey(pendingRef)});
-            pendingRef=null;
-          } else {
-            pendingTracking=single;
-          }
-        } else {
-          if(pendingTracking){
-            items.push({tracking_no:pendingTracking,match:cleanMatchKey(single)});
-            pendingTracking=null;
-          } else {
-            pendingRef=single;
-          }
-        }
-      }
-      return items;
-    };
-
-    const modalHtml=`
-      <div class="stack" style="display:grid;gap:14px">
-        <div class="secondary-note" style="font-size:12px;line-height:1.6">
-          <strong>💡 วิธีนำเข้าเลขพัสดุ (ยืดหยุ่นสูง วางได้ทันที):</strong>
-          <br>• <strong>ในบรรทัดเดียวกัน:</strong> คั่นด้วยเคาะเว้นวรรค แท็บ หรือเครื่องหมายจุลภาค <code>,</code> เช่น:
-          <br>&nbsp;&nbsp;<code>TH8899001122B  RCP-20261111-001</code> หรือ <code>TH8899001122B  081-234-5678</code>
-          <br>• <strong>สลับหน้าหลังได้:</strong> <code>RCP-20261111-001  TH8899001122B</code> (ระบบแยกแยะเลขพัสดุและเลขอ้างอิงให้อัตโนมัติ)
-          <br>• <strong>คนละบรรทัด:</strong> บรรทัดหนึ่งเป็นเลขอ้างอิง/เบอร์โทร และอีกบรรทัดเป็นเลขพัสดุ ระบบก็จับคู่ให้เองได้ครับ
-        </div>
-
-        <div class="form-grid">
-          <label class="form-field">
-            <span class="field-title">บริษัทขนส่ง</span>
-            <select id="import-courier-select">
-              <option value="">— เลือกบริษัทขนส่ง (ถ้ามี) —</option>
-              ${courierOptions}
-            </select>
-          </label>
-          <label class="form-field">
-            <span class="field-title">วันที่จัดส่ง</span>
-            <input type="date" id="import-sent-date" value="${today}">
-          </label>
-          <label class="form-field field-full">
-            <span class="field-title">เลือกไฟล์ CSV หรือ TXT (หรือวางข้อความด้านล่างโดยตรง)</span>
-            <input type="file" id="import-file-input" accept=".csv,.txt">
-          </label>
-          <label class="form-field field-full">
-            <span class="field-title">กล่องข้อความข้อมูลพัสดุ (คัดลอกจาก Excel มาวางได้เลย) <span class="req-star">*</span></span>
-            <textarea id="import-raw-text" rows="7" placeholder="วางข้อมูลที่นี่ เช่น:\nTH8899001122B  RCP-20261111-001\nEF582568151TH  081-234-5678\nJTTH208578789576  อับดุลเลาะห์"></textarea>
-            <div id="import-preview-box" style="margin-top:8px;padding:8px 12px;border-radius:8px;background:var(--card-sub);border:1px solid var(--line);font-size:12px;display:none"></div>
-          </label>
-        </div>
-
-        <div class="form-actions" style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--line);padding-top:14px">
-          <span id="import-status-text" class="muted" style="font-size:12px">ยังไม่ได้นำเข้า</span>
-          <div style="display:flex;gap:10px">
-            <button type="button" class="btn" id="btn-cancel-import">ยกเลิก</button>
-            <button type="button" class="btn primary" id="btn-execute-import" style="gap:6px">
-              <span>✓ นำเข้าและอัปเดตสถานะจัดส่ง</span>
-            </button>
-          </div>
-        </div>
-      </div>
-    `;
-
-    modal('📥 นำเข้าเลขพัสดุเป็นชุด (Batch Tracking Import)', modalHtml, true);
-    $('#btn-cancel-import')?.addEventListener('click', closeModal);
-
-    const rawArea=$('#import-raw-text');
-    const previewBox=$('#import-preview-box');
-    const statusText=$('#import-status-text');
-
-    const updateLivePreview=()=>{
-      const raw=(rawArea?.value||'').trim();
-      if(!raw){
-        if(previewBox)previewBox.style.display='none';
-        if(statusText)statusText.textContent='ยังไม่ได้ระบุข้อมูล';
-        return;
-      }
-      const items=parseTrackingInput(raw);
-      if(items.length>0){
-        previewBox.style.display='block';
-        previewBox.innerHTML=`
-          <div style="color:var(--accent-text);font-weight:750;margin-bottom:5px">✓ ตรวจพบ ${num(items.length)} รายการที่พร้อมนำเข้า:</div>
-          <div style="display:grid;gap:4px;max-height:120px;overflow-y:auto;padding-right:4px">
-            ${items.slice(0,5).map((it,idx)=>`
-              <div style="display:flex;align-items:center;gap:8px;background:rgba(255,255,255,.05);padding:3px 8px;border-radius:5px">
-                <span class="muted">${idx+1}.</span>
-                <span>เลขพัสดุ: <strong style="font-family:monospace;color:var(--text)">${esc(it.tracking_no)}</strong></span>
-                <span class="muted">➔</span>
-                <span>อ้างอิง: <span class="pill" style="font-size:11px;padding:1px 6px">${esc(it.match)}</span></span>
-              </div>
-            `).join('')}
-            ${items.length>5?`<div class="muted" style="font-size:11px;margin-top:2px">…และอีก ${num(items.length-5)} รายการ</div>`:''}
-          </div>
-        `;
-        if(statusText)statusText.textContent=`พร้อมนำเข้า ${num(items.length)} รายการ`;
-      } else {
-        previewBox.style.display='block';
-        previewBox.innerHTML=`<span style="color:#eab308">⚠️ ยังไม่พบรูปแบบคู่เลขพัสดุกับข้อมูลอ้างอิง กรุณาตรวจสอบข้อความ</span>`;
-        if(statusText)statusText.textContent='ยังไม่พบข้อมูลที่ตรงรูปแบบ';
-      }
-    };
-
-    rawArea?.addEventListener('input', updateLivePreview);
-
-    $('#import-file-input')?.addEventListener('change', e=>{
-      const file=e.target.files?.[0];
-      if(!file)return;
-      const reader=new FileReader();
-      reader.onload=evt=>{
-        rawArea.value=evt.target.result;
-        updateLivePreview();
-      };
-      reader.readAsText(file);
-    });
-
-    $('#btn-execute-import')?.addEventListener('click', async ()=>{
-      const raw=(rawArea?.value||'').trim();
-      if(!raw){
-        toast('กรุณาระบุข้อมูลเลขพัสดุในช่องข้อความ', true);
-        return;
-      }
-
-      const items=parseTrackingInput(raw);
-
-      if(!items.length){
-        toast('ไม่พบรูปแบบ "เลขพัสดุ และ ข้อมูลอ้างอิง" ในข้อความที่ระบุ กรุณาตรวจสอบ', true);
-        return;
-      }
-
-      const btn=$('#btn-execute-import');
-      btn.disabled=true;
-      btn.textContent='กำลังนำเข้าและจับคู่ข้อมูล…';
-
-      try{
-        const courierId=$('#import-courier-select')?.value||'';
-        const sentAt=$('#import-sent-date')?.value||today;
-
-        const res=await api('import-tracking',{},'POST',{
-          items,
-          courier_id:courierId,
-          sent_at:sentAt
-        });
-
-        closeModal();
-        delete state.options.stock_lots;
-        toast(`✓ นำเข้าสำเร็จ ${res.updated_count} รายการ${res.failed_count>0?` (ไม่พบ ${res.failed_count} รายการ)`:''}`);
-        render();
-      }catch(err){
-        toast(err.message,true);
-        btn.disabled=false;
-        btn.innerHTML='<span>✓ นำเข้าและอัปเดตสถานะจัดส่ง</span>';
-      }
-    });
   }
   function openUpload(module,id){
     modal('แนบไฟล์ / หลักฐาน',`<form id="upload-form" class="stack" style="display:grid;gap:16px"><label>เลือกไฟล์ PNG / JPG / WEBP / PDF ขนาดสูงสุด 10 MB<input type="file" name="file" accept="image/png,image/jpeg,image/webp,application/pdf" required></label><div class="secondary-note">ไฟล์ถูกเก็บนอกโฟลเดอร์ Public และเปิดผ่าน API ที่ตรวจสิทธิ์เท่านั้น</div><div class="form-actions"><button type="button" class="btn" id="cancel-modal">ยกเลิก</button><button type="submit" class="btn primary">อัปโหลด</button></div></form>`);

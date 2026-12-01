@@ -35,10 +35,18 @@ final class Api {
                     $this->record($method);break;
                 case 'quick-status':
                     $this->quickStatus($method);break;
+                case 'callcenter-context':
+                    $this->callcenterContext($method);break;
+                case 'callcenter-resolve':
+                    $this->callcenterResolve($method);break;
+                case 'callcenter-sync':
+                    $this->callcenterSync($method);break;
                 case 'options':
                     $module=(string)($_GET['module']??'');
                     if($module==='users') {
                         if(!$this->auth->can('users')&&!$this->auth->can('tasks'))crm_json(['error'=>'Permission denied'],403);
+                    } elseif($module==='hadeeya') {
+                        if(!$this->auth->can('hadeeya')&&!$this->auth->can('donations')&&!$this->auth->can('tasks'))crm_json(['error'=>'Permission denied'],403);
                     } else $this->auth->require($module);
                     if($module==='users'){$items=[];foreach($this->store->summaries('users') as $s){if(!empty($s['active']))$items[]=['id'=>$s['id'],'name'=>$s['name']];}crm_json(['items'=>array_slice($items,0,300)]);}
                     if(!Schema::module($module))crm_json(['error'=>'Invalid module'],404);
@@ -137,8 +145,6 @@ final class Api {
                     $this->phoneLookup();break;
                 case 'shipping-labels':
                     $this->shippingLabels();break;
-                case 'import-tracking':
-                    $this->importTracking($method);break;
                 case 'db-info':
                     $this->dbInfo();break;
                 case 'backup-download':
@@ -178,6 +184,9 @@ final class Api {
         if(!$schema)crm_json(['error'=>'Unknown module'],404);
         $this->auth->require($module,$method==='GET'?'read':'write');
         if($method==='GET'){
+            if($module==='tasks'){
+                crm_json($this->listTasksEnriched());
+            }
             $filter=[];
             foreach(['status','campaign_id','category_id','contact_id','hadeeya_id','lot_id','assigned_to','date_from','date_to'] as $field){
                 if(isset($_GET[$field])&&$_GET[$field]!=='')$filter[$field]=(string)$_GET[$field];
@@ -214,31 +223,35 @@ final class Api {
             $hName=$hItem['name']??($hId!==''?'ของฮาดียะห์':'');
             $noteParts=array_filter([
                 "ยอดบริจาค: ฿{$amtFmt}",
-                $hName!==''?"ขอรับฮาดียะห์: {$hName} ({$hQty} ชิ้น)":($hStatus==='pending'?'ระบุ: รอแจ้งของฮาดียะห์ภายหลัง':''),
+                $hName!==''?"ขอรับฮาดียะห์: {$hName} ({$hQty} ชิ้น)":($hStatus==='pending'?'ระบุ: รอแจ้งของฮาดียะห์ภายหลัง':($hStatus==='receive'?'⚠️ ขอรับฮาดียะห์แต่ยังไม่เลือกรายการ':'')),
                 $cPhone!==''?"โทร: {$cPhone}":'',
                 $hasAddr?"ที่อยู่: {$cAddr}".(!empty($donCon['province'])?" จ.{$donCon['province']}":''):'⚠️ ยังไม่มีที่อยู่จัดส่งในระบบ',
             ]);
-            if($hStatus==='receive' && !$hasAddr){
-                $tTitle="📞 โทรขอที่อยู่จัดส่งฮาดียะห์: ".($hName?:'ของฮาดียะห์')." ({$cName})";
-                $tPriority='high';
-            } elseif($hStatus==='pending'){
-                $tTitle="📞 โทรสอบถามฮาดียะห์และที่อยู่: {$cName} (฿{$amtFmt})";
-                $tPriority='normal';
-            } elseif($hName!==''){
-                $tTitle="📞 โทรขอบคุณ/ยืนยันจัดส่ง {$hName}: {$cName} (฿{$amtFmt})";
-                $tPriority='normal';
-            } else {
-                $tTitle="📞 โทรขอบคุณ/ติดตามผู้บริจาค: {$cName} (฿{$amtFmt})";
-                $tPriority='normal';
+            $needFollowUp=(!$hasAddr) || $hStatus==='pending' || ($hStatus==='receive' && $hId==='');
+            if($needFollowUp){
+                if($hStatus==='receive' && !$hasAddr){
+                    $tTitle="📞 โทรขอที่อยู่จัดส่งฮาดียะห์: ".($hName?:'ระบุรายการฮาดียะห์')." ({$cName})";
+                    $tPriority='high';
+                } elseif($hStatus==='receive' && $hId===''){
+                    $tTitle="📞 โทรสอบถามรายการฮาดียะห์ที่ต้องการรับ: {$cName} (฿{$amtFmt})";
+                    $tPriority='high';
+                } elseif($hStatus==='pending'){
+                    $tTitle="📞 โทรสอบถามฮาดียะห์และที่อยู่: {$cName} (฿{$amtFmt})";
+                    $tPriority='normal';
+                } else {
+                    $tTitle="📞 โทรสอบถามที่อยู่และข้อมูลฮาดียะห์: {$cName} (฿{$amtFmt})";
+                    $tPriority='normal';
+                }
+                $changes=array_merge($changes,$this->buildAutoTaskChange(
+                    $tTitle,
+                    (string)($record['contact_id']??''),
+                    $actorId,
+                    $tPriority,
+                    implode(' | ',$noteParts),
+                    $now,
+                    $id
+                ));
             }
-            $changes=array_merge($changes,$this->buildAutoTaskChange(
-                $tTitle,
-                (string)($record['contact_id']??''),
-                $actorId,
-                $tPriority,
-                implode(' | ',$noteParts),
-                $now
-            ));
         }
         if($module==='feedback' && ($record['category']??'')==='complaint'){
             $changes=array_merge($changes,$this->buildAutoTaskChange(
@@ -293,7 +306,8 @@ final class Api {
                     $actorId,
                     'urgent',
                     'ระบบสร้างอัตโนมัติเนื่องจากรายการจัดส่ง #'.substr($id,0,10).' สถานะเป็น ตีกลับ',
-                    $now
+                    $now,
+                    (string)($record['donation_id']??'')
                 ));
             }
         }
@@ -388,7 +402,8 @@ final class Api {
                         $actorId,
                         'urgent',
                         'ระบบสร้างอัตโนมัติเนื่องจากรายการจัดส่ง #'.substr($id,0,10).' เปลี่ยนสถานะเป็น ตีกลับ (คืนสต็อกเข้าคลังแล้ว)',
-                        $now
+                        $now,
+                        (string)($record['donation_id']??'')
                     ));
                 }
             }
@@ -480,7 +495,8 @@ final class Api {
                     $actorId,
                     'urgent',
                     'ระบบสร้างอัตโนมัติเนื่องจากรายการจัดส่ง #'.substr($id,0,10).' เปลี่ยนสถานะเป็น ตีกลับ (คืนสต็อกเข้าคลังแล้ว)',
-                    $now
+                    $now,
+                    (string)($record['donation_id']??'')
                 ));
             }
         }
@@ -536,7 +552,7 @@ final class Api {
             $this->auditChange('contacts',$contactId,'auto_loyalty_tag')
         ];
     }
-    private function buildAutoTaskChange(string $title,string $contactId,string $assignedTo,string $priority,string $note,string $now): array {
+    private function buildAutoTaskChange(string $title,string $contactId,string $assignedTo,string $priority,string $note,string $now,string $donationId=''): array {
         $tskId=crm_id('tsk');
         $task=[
             'id'=>$tskId,
@@ -547,6 +563,7 @@ final class Api {
             'created_by'=>$assignedTo,
             'title'=>$title,
             'contact_id'=>$contactId,
+            'donation_id'=>$donationId,
             'assigned_to'=>$assignedTo,
             'due_date'=>gmdate('Y-m-d'),
             'priority'=>$priority,
@@ -1556,150 +1573,6 @@ final class Api {
             'labels' => $labels,
         ]);
     }
-
-    private function importTracking(string $method): never {
-        if ($method !== 'POST') {
-            crm_json(['error' => 'Method not allowed'], 405);
-        }
-        $this->auth->require('shipments', 'write');
-        $body = crm_input();
-        $items = $body['items'] ?? [];
-        if (!is_array($items) || empty($items)) {
-            crm_json(['error' => 'กรุณาระบุข้อมูลรายการเลขพัสดุอย่างน้อย 1 รายการ'], 422);
-        }
-        $courierId = trim((string)($body['courier_id'] ?? ''));
-        $sentAt = trim((string)($body['sent_at'] ?? ''));
-        if ($sentAt === '' || !preg_match('/^\d{4}-\d\d-\d\d$/', $sentAt)) {
-            $sentAt = date('Y-m-d');
-        }
-
-        $shipments = [];
-        foreach ($this->store->summaries('shipments') as $s) {
-            $shipments[$s['id']] = $s;
-        }
-
-        $donations = [];
-        foreach ($this->store->summaries('donations') as $d) {
-            $donations[$d['id']] = $d;
-        }
-
-        $contacts = [];
-        foreach ($this->store->summaries('contacts') as $c) {
-            $contacts[$c['id']] = $c;
-        }
-
-        $now = crm_now();
-        $updated = [];
-        $failed = [];
-        $changes = [];
-
-        foreach ($items as $row) {
-            $trackingNo = trim((string)($row['tracking_no'] ?? ''));
-            $matchKey = trim((string)($row['match'] ?? ''));
-            if ($trackingNo === '' || $matchKey === '') {
-                continue;
-            }
-
-            $matchedShipId = null;
-            $cleanMatch = preg_replace('/[^\p{L}\p{N}]/u', '', mb_strtolower($matchKey, 'UTF-8'));
-            $digitsMatch = preg_replace('/\D/', '', $matchKey);
-
-            foreach ($shipments as $sId => $s) {
-                // 1. Match by shipment ID directly
-                if (strcasecmp($sId, $matchKey) === 0 || str_contains($matchKey, $sId)) {
-                    $matchedShipId = $sId;
-                    break;
-                }
-                $dId = (string)($s['donation_id'] ?? '');
-                $don = $donations[$dId] ?? null;
-                $donBarcode = (string)($don['barcode'] ?? '');
-                // 2. Match by donation ID or donation barcode
-                if ($dId !== '' && (
-                    strcasecmp($dId, $matchKey) === 0 ||
-                    str_contains($matchKey, $dId) ||
-                    ($donBarcode !== '' && (strcasecmp($donBarcode, $matchKey) === 0 || str_contains($matchKey, $donBarcode)))
-                )) {
-                    $matchedShipId = $sId;
-                    break;
-                }
-                // 3. Match by recipient phone or recipient name
-                if ($don && !empty($don['contact_id'])) {
-                    $c = $contacts[(string)$don['contact_id']] ?? null;
-                    if ($c) {
-                        $cPhone = preg_replace('/\D/', '', (string)($c['phone'] ?? ''));
-                        if ($digitsMatch !== '' && strlen($digitsMatch) >= 8 && $cPhone !== '' && (str_ends_with($cPhone, substr($digitsMatch, -8)) || str_contains($digitsMatch, substr($cPhone, -8)))) {
-                            $matchedShipId = $sId;
-                            break;
-                        }
-                        $cName = preg_replace('/[^\p{L}\p{N}]/u', '', mb_strtolower((string)($c['name'] ?? ''), 'UTF-8'));
-                        if ($cleanMatch !== '' && mb_strlen($cleanMatch, 'UTF-8') >= 3 && (str_contains($cName, $cleanMatch) || str_contains($cleanMatch, $cName))) {
-                            $matchedShipId = $sId;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            if (!$matchedShipId) {
-                $failed[] = ['tracking_no' => $trackingNo, 'match' => $matchKey, 'reason' => 'ไม่พบข้อมูลที่ตรงกันในระบบ'];
-                continue;
-            }
-
-            $current = $this->store->read('shipments', $matchedShipId);
-            if (!$current || !empty($current['deleted_at'])) {
-                $failed[] = ['tracking_no' => $trackingNo, 'match' => $matchKey, 'reason' => 'ข้อมูลพัสดุถูกลบไปแล้ว'];
-                continue;
-            }
-
-            $current['tracking_no'] = $trackingNo;
-            $current['status'] = 'shipped';
-            $current['sent_at'] = $sentAt;
-            if ($courierId !== '') {
-                $current['delivery_company_id'] = $courierId;
-            }
-            $current['updated_at'] = $now;
-            $current['version'] = (int)($current['version'] ?? 1) + 1;
-
-            $changes[] = [
-                'collection' => 'shipments',
-                'id' => $matchedShipId,
-                'record' => $current,
-                'summary' => Schema::summary('shipments', $current),
-                'expected_version' => $current['version'] - 1,
-            ];
-            $changes[] = $this->auditChange('shipments', $matchedShipId, 'updated');
-
-            $recipName = 'ผู้รับ';
-            if (!empty($current['donation_id'])) {
-                $don = $donations[(string)$current['donation_id']] ?? null;
-                if ($don && !empty($don['contact_id'])) {
-                    $c = $contacts[(string)$don['contact_id']] ?? null;
-                    if ($c && !empty($c['name'])) $recipName = $c['name'];
-                }
-            }
-
-            $updated[] = [
-                'shipment_id' => $matchedShipId,
-                'recipient_name' => $recipName,
-                'tracking_no' => $trackingNo,
-                'match' => $matchKey,
-            ];
-
-            unset($shipments[$matchedShipId]);
-        }
-
-        if (!empty($changes)) {
-            $this->store->transact($changes);
-        }
-
-        crm_json([
-            'ok' => true,
-            'updated_count' => count($updated),
-            'failed_count' => count($failed),
-            'updated' => $updated,
-            'failed' => $failed,
-        ]);
-    }
     private function dbInfo(): never {
         $me=$this->auth->current();
         if(($me['role']??'')!=='admin')crm_json(['error'=>'Admin only'],403);
@@ -2183,6 +2056,811 @@ final class Api {
             'explanation'=>(string)($ai['explanation']??''),
             'recommended_modules'=>array_slice($mods,0,4),
             'matched_records'=>array_slice($recs,0,6),
+        ]);
+    }
+    private function resolveTaskDonation(array $task,array $donationsById,array $donationsByContact,array $shipments): ?array {
+        $explicitDonId=trim((string)($task['donation_id']??''));
+        if($explicitDonId!=='' && isset($donationsById[$explicitDonId])){
+            return $donationsById[$explicitDonId];
+        }
+        $haystack=((string)($task['title']??'')).' '.((string)($task['note']??''));
+        foreach($shipments as $s){
+            $donId=(string)($s['donation_id']??'');
+            if($donId==='' || !isset($donationsById[$donId]))continue;
+            $trk=trim((string)($s['tracking_no']??''));
+            if($trk!=='' && str_contains($haystack,$trk))return $donationsById[$donId];
+            $shortId=substr((string)($s['id']??''),0,10);
+            if($shortId!=='' && str_contains($haystack,$shortId))return $donationsById[$donId];
+        }
+        $cid=trim((string)($task['contact_id']??''));
+        if($cid==='' || empty($donationsByContact[$cid]))return null;
+        $candidates=$donationsByContact[$cid];
+        foreach($candidates as $d){
+            if(($d['status']??'')==='cancelled')continue;
+            $hs=(string)($d['hadeeya_status']??'');
+            $hid=trim((string)($d['hadeeya_id']??''));
+            if($hs==='pending' || ($hs==='receive' && $hid===''))return $d;
+        }
+        foreach($candidates as $d){
+            if(($d['status']??'')==='cancelled')continue;
+            if(($d['hadeeya_status']??'')==='receive')return $d;
+        }
+        foreach($candidates as $d){
+            if(($d['status']??'')!=='cancelled')return $d;
+        }
+        return $candidates[0]??null;
+    }
+    private function listTasksEnriched(): array {
+        $page=max(1,min(100000,(int)($_GET['page']??1)));
+        $perPage=max(1,min(100,(int)($_GET['limit']??20)));
+        $q=mb_strtolower(trim((string)($_GET['q']??'')),'UTF-8');
+        $statusFilter=trim((string)($_GET['status']??''));
+        $assignedFilter=trim((string)($_GET['assigned_to']??''));
+        $contactFilter=trim((string)($_GET['contact_id']??''));
+        $dateFrom=isset($_GET['date_from'])&&preg_match('/^\d{4}-\d\d-\d\d$/',(string)$_GET['date_from'])?(string)$_GET['date_from']:'';
+        $dateTo=isset($_GET['date_to'])&&preg_match('/^\d{4}-\d\d-\d\d$/',(string)$_GET['date_to'])?(string)$_GET['date_to']:'';
+        $queue=trim((string)($_GET['queue']??''));
+
+        $contacts=[];
+        foreach($this->store->summaries('contacts') as $c)$contacts[$c['id']]=$c;
+        $hadeeyas=[];
+        foreach($this->store->summaries('hadeeya') as $h)$hadeeyas[$h['id']]=$h;
+        $campaigns=[];
+        foreach($this->store->summaries('campaigns') as $cam)$campaigns[$cam['id']]=$cam['name']??$cam['id'];
+
+        $donationsById=[];
+        $donationsByContact=[];
+        $donList=iterator_to_array($this->store->summaries('donations'),false);
+        usort($donList,fn($a,$b)=>strcmp((string)($b['created_at']??''),(string)($a['created_at']??'')));
+        foreach($donList as $d){
+            $donationsById[$d['id']]=$d;
+            $cid=(string)($d['contact_id']??'');
+            if($cid!=='')$donationsByContact[$cid][]=$d;
+        }
+
+        $shipments=iterator_to_array($this->store->summaries('shipments'),false);
+        $shipmentByDon=[];
+        foreach($shipments as $s){
+            $did=(string)($s['donation_id']??'');
+            if($did==='' || ($s['status']??'')==='cancelled')continue;
+            if(!isset($shipmentByDon[$did]) || strcmp((string)($s['created_at']??''),(string)($shipmentByDon[$did]['created_at']??''))>0){
+                $shipmentByDon[$did]=$s;
+            }
+        }
+
+        $rawTasks=iterator_to_array($this->store->summaries('tasks'),false);
+        usort($rawTasks,fn($a,$b)=>strcmp((string)($b['created_at']??''),(string)($a['created_at']??'')));
+
+        $queueCounts=[
+            'all'=>0,
+            'open_all'=>0,
+            'need_address'=>0,
+            'need_hadeeya'=>0,
+            'returned'=>0,
+            'retry'=>0,
+            'done'=>0,
+        ];
+        $matched=[];
+
+        foreach($rawTasks as $t){
+            if($statusFilter!=='' && (string)($t['status']??'')!==$statusFilter)continue;
+            if($assignedFilter!=='' && (string)($t['assigned_to']??'')!==$assignedFilter)continue;
+            if($contactFilter!=='' && (string)($t['contact_id']??'')!==$contactFilter)continue;
+            if($dateFrom!=='' || $dateTo!==''){
+                $rawDate=($t['due_date']??'')!==''?$t['due_date']:($t['created_at']??'');
+                $recDate=substr((string)$rawDate,0,10);
+                if($dateFrom!=='' && ($recDate==='' || $recDate<$dateFrom))continue;
+                if($dateTo!=='' && ($recDate==='' || $recDate>$dateTo))continue;
+            }
+
+            $cid=(string)($t['contact_id']??'');
+            $con=$cid!==''?($contacts[$cid]??null):null;
+            $don=$this->resolveTaskDonation($t,$donationsById,$donationsByContact,$shipments);
+            $donId=(string)($don['id']??'');
+            $ship=$donId!==''?($shipmentByDon[$donId]??null):null;
+
+            $cName=(string)($con['name']??'');
+            $cPhone=(string)($con['phone']??'');
+            $cAddr=trim((string)($con['address']??''));
+            $cProv=trim((string)($con['province']??''));
+            $hStatus=(string)($don['hadeeya_status']??'');
+            $hId=trim((string)($don['hadeeya_id']??''));
+            $hName=$hId!==''?(string)($hadeeyas[$hId]['name']??''):'';
+            $donBarcode=(string)($don['barcode']??'');
+            $camName=$don && !empty($don['campaign_id'])?(string)($campaigns[$don['campaign_id']]??''):'';
+
+            if($q!==''){
+                $searchBlob=mb_strtolower(implode(' ',[
+                    (string)($t['title']??''),
+                    (string)($t['note']??''),
+                    $cName,
+                    $cPhone,
+                    preg_replace('/\D+/','',$cPhone)??'',
+                    $cAddr,
+                    $cProv,
+                    $donBarcode,
+                    $hName,
+                    $camName,
+                ]),'UTF-8');
+                $qDigits=preg_replace('/\D+/','',$q)??'';
+                if(!str_contains($searchBlob,$q) && ($qDigits==='' || strlen($qDigits)<4 || !str_contains($searchBlob,$qDigits))){
+                    continue;
+                }
+            }
+
+            $status=(string)($t['status']??'open');
+            $isActive=!in_array($status,['done','unreachable'],true);
+            $isReturned=str_contains((string)($t['title']??''),'พัสดุตีกลับ') || ($ship && ($ship['status']??'')==='returned');
+            $missingAddress=($con!==null && $cAddr==='') || ($con===null && $cid==='');
+            $missingHadeeya=$don!==null && (
+                $hStatus==='pending' ||
+                ($hStatus==='receive' && $hId==='') ||
+                ($hStatus==='' && $hId==='')
+            );
+
+            $t['contact_name']=$cName;
+            $t['contact_phone']=$cPhone;
+            $t['contact_address']=$cAddr;
+            $t['contact_province']=$cProv;
+            $t['resolved_donation_id']=$donId;
+            $t['donation_barcode']=$donBarcode;
+            $t['donation_amount_satang']=(int)($don['amount_satang']??0);
+            $t['campaign_name']=$camName;
+            $t['hadeeya_status']=$hStatus;
+            $t['hadeeya_id']=$hId;
+            $t['hadeeya_name']=$hName;
+            $t['hadeeya_qty']=max(0,(int)($don['hadeeya_qty']??0));
+            $t['missing_address']=$missingAddress;
+            $t['missing_hadeeya']=$missingHadeeya;
+            $t['is_returned']=$isReturned;
+            $t['shipment_status']=(string)($ship['status']??'');
+
+            $queueCounts['all']++;
+            if($isActive){
+                $queueCounts['open_all']++;
+                if($missingAddress)$queueCounts['need_address']++;
+                if($missingHadeeya)$queueCounts['need_hadeeya']++;
+                if($isReturned)$queueCounts['returned']++;
+                if(in_array($status,['no_answer','callback'],true))$queueCounts['retry']++;
+            }
+            if($status==='done')$queueCounts['done']++;
+
+            $keep=match($queue){
+                'open_all'=>$isActive,
+                'need_address'=>$isActive && $missingAddress,
+                'need_hadeeya'=>$isActive && $missingHadeeya,
+                'returned'=>$isActive && $isReturned,
+                'retry'=>$isActive && in_array($status,['no_answer','callback'],true),
+                'done'=>$status==='done',
+                default=>true,
+            };
+            if($keep)$matched[]=$t;
+        }
+
+        $total=count($matched);
+        $pages=max(1,(int)ceil($total/$perPage));
+        $page=min($page,$pages);
+        $offset=($page-1)*$perPage;
+
+        return [
+            'items'=>array_slice($matched,$offset,$perPage),
+            'total'=>$total,
+            'page'=>$page,
+            'pages'=>$pages,
+            'queue_counts'=>$queueCounts,
+        ];
+    }
+    private function callcenterContext(string $method): never {
+        if($method!=='GET')crm_json(['error'=>'Method not allowed'],405);
+        $this->auth->require('tasks','read');
+        $taskId=trim((string)($_GET['task_id']??''));
+        if($taskId==='')throw new InvalidArgumentException('ไม่พบรหัสงานติดตาม');
+        $task=$this->store->read('tasks',$taskId);
+        if(!$task || !empty($task['deleted_at']))crm_json(['error'=>'ไม่พบงานติดตาม'],404);
+
+        $contactId=trim((string)($task['contact_id']??''));
+        $contact=$contactId!==''?$this->store->read('contacts',$contactId):null;
+        if($contact && !empty($contact['deleted_at']))$contact=null;
+
+        $campaigns=[];
+        foreach($this->store->summaries('campaigns') as $cam)$campaigns[$cam['id']]=$cam['name']??$cam['id'];
+        $hadeeyaMap=[];
+        foreach($this->store->summaries('hadeeya') as $h)$hadeeyaMap[$h['id']]=$h;
+
+        $donationsById=[];
+        $donationsByContact=[];
+        $donList=iterator_to_array($this->store->summaries('donations'),false);
+        usort($donList,fn($a,$b)=>strcmp((string)($b['created_at']??''),(string)($a['created_at']??'')));
+        foreach($donList as $d){
+            $donationsById[$d['id']]=$d;
+            $cid=(string)($d['contact_id']??'');
+            if($cid!=='')$donationsByContact[$cid][]=$d;
+        }
+
+        $shipments=iterator_to_array($this->store->summaries('shipments'),false);
+        $requestedDonId=trim((string)($_GET['donation_id']??''));
+        if($requestedDonId!=='' && isset($donationsById[$requestedDonId])){
+            $resolvedDonSummary=$donationsById[$requestedDonId];
+        } else {
+            $resolvedDonSummary=$this->resolveTaskDonation($task,$donationsById,$donationsByContact,$shipments);
+        }
+        $donation=null;
+        if($resolvedDonSummary){
+            $fullDon=$this->store->read('donations',(string)$resolvedDonSummary['id']);
+            if($fullDon && empty($fullDon['deleted_at']))$donation=$fullDon;
+        }
+
+        if(!$contact && $donation && !empty($donation['contact_id'])){
+            $conFromDon=$this->store->read('contacts',(string)$donation['contact_id']);
+            if($conFromDon && empty($conFromDon['deleted_at'])){
+                $contact=$conFromDon;
+                $contactId=(string)$contact['id'];
+            }
+        }
+
+        $contactDonations=[];
+        if($contactId!=='' && !empty($donationsByContact[$contactId])){
+            foreach($donationsByContact[$contactId] as $d){
+                if(($d['status']??'')==='cancelled')continue;
+                $hid=trim((string)($d['hadeeya_id']??''));
+                $contactDonations[]=[
+                    'id'=>$d['id'],
+                    'barcode'=>$d['barcode']??substr((string)$d['id'],0,10),
+                    'amount_satang'=>(int)($d['amount_satang']??0),
+                    'donated_at'=>$d['donated_at']??substr((string)($d['created_at']??''),0,10),
+                    'status'=>$d['status']??'pending',
+                    'campaign_name'=>$campaigns[$d['campaign_id']??'']??'',
+                    'hadeeya_status'=>$d['hadeeya_status']??'none',
+                    'hadeeya_id'=>$hid,
+                    'hadeeya_name'=>$hid!==''?($hadeeyaMap[$hid]['name']??''):'',
+                    'hadeeya_qty'=>max(1,(int)($d['hadeeya_qty']??1)),
+                ];
+            }
+        }
+
+        $existingShipment=null;
+        if($donation){
+            $donId=(string)$donation['id'];
+            $candidates=[];
+            foreach($shipments as $s){
+                if(($s['donation_id']??'')===$donId && ($s['status']??'')!=='cancelled'){
+                    $candidates[]=$s;
+                }
+            }
+            if($candidates){
+                usort($candidates,fn($a,$b)=>strcmp((string)($b['created_at']??''),(string)($a['created_at']??'')));
+                $fullShip=$this->store->read('shipments',(string)$candidates[0]['id']);
+                if($fullShip && empty($fullShip['deleted_at']))$existingShipment=$fullShip;
+            }
+        }
+
+        $stockByHadeeya=[];
+        foreach($this->store->summaries('stock_lots') as $lot){
+            $hid=(string)($lot['hadeeya_id']??'');
+            if($hid==='')continue;
+            $stockByHadeeya[$hid]=($stockByHadeeya[$hid]??0)+max(0,(int)($lot['quantity']??0));
+        }
+
+        $currentHId=(string)($donation['hadeeya_id']??'');
+        $hadeeyaItems=[];
+        foreach($hadeeyaMap as $hid=>$h){
+            if(($h['active']??'1')==='0' && $hid!==$currentHId)continue;
+            $hadeeyaItems[]=[
+                'id'=>$hid,
+                'name'=>$h['name']??$hid,
+                'sku'=>$h['sku']??'',
+                'unit'=>$h['unit']??'ชิ้น',
+                'stock_qty'=>(int)($stockByHadeeya[$hid]??0),
+            ];
+        }
+        usort($hadeeyaItems,fn($a,$b)=>(($b['stock_qty']>0)<=>($a['stock_qty']>0)) ?: strcmp((string)$a['name'],(string)$b['name']));
+
+        crm_json([
+            'task'=>$task,
+            'contact'=>$contact,
+            'donation'=>$donation,
+            'campaign_name'=>$donation?($campaigns[$donation['campaign_id']??'']??''):'',
+            'contact_donations'=>$contactDonations,
+            'existing_shipment'=>$existingShipment,
+            'hadeeya_items'=>$hadeeyaItems,
+        ]);
+    }
+    private function callcenterResolve(string $method): never {
+        if($method!=='POST')crm_json(['error'=>'Method not allowed'],405);
+        $this->auth->require('tasks','write');
+        $body=crm_input();
+        $taskId=trim((string)($body['task_id']??''));
+        if($taskId==='')throw new InvalidArgumentException('ไม่พบรหัสงานติดตาม');
+        $task=$this->store->read('tasks',$taskId);
+        if(!$task || !empty($task['deleted_at']))crm_json(['error'=>'ไม่พบงานติดตาม'],404);
+
+        $outcome=trim((string)($body['outcome']??''));
+        if(!in_array($outcome,['complete','no_answer','callback'],true)){
+            throw new InvalidArgumentException('ผลการโทรไม่ถูกต้อง');
+        }
+
+        $now=crm_now();
+        $actorId=$this->auth->current()['id'];
+        $thaiStamp=gmdate('d/m H:i',time()+7*3600);
+        $taskPrevVer=(int)$task['version'];
+        $donationId=trim((string)($body['donation_id']??$task['donation_id']??''));
+        $contactId=trim((string)($body['contact_id']??$task['contact_id']??''));
+        $rawNote=isset($body['task_note'])?trim((string)$body['task_note']):trim((string)($task['note']??''));
+        if(mb_strlen($rawNote)>6000)throw new InvalidArgumentException('บันทึกผลการติดต่อยาวเกินกำหนด');
+
+        if($outcome==='no_answer'){
+            $oldNote=trim((string)($task['note']??''));
+            if($rawNote===$oldNote){
+                $logTag="[โทรไม่ติด {$thaiStamp}]";
+                $rawNote=$oldNote!==''?mb_substr($oldNote.' | '.$logTag,0,6000):$logTag;
+            }
+            $task['status']='no_answer';
+            $task['note']=$rawNote;
+            if($donationId!=='')$task['donation_id']=$donationId;
+            if($contactId!=='')$task['contact_id']=$contactId;
+            if(empty($task['assigned_to']))$task['assigned_to']=$actorId;
+            $task['updated_at']=$now;
+            $task['version']++;
+            $this->store->transact([
+                ['collection'=>'tasks','id'=>$taskId,'record'=>$task,'summary'=>Schema::summary('tasks',$task),'expected_version'=>$taskPrevVer],
+                $this->auditChange('tasks',$taskId,'callcenter_no_answer'),
+            ]);
+            crm_json([
+                'ok'=>true,
+                'message'=>'บันทึกสถานะ "โทรไม่ติด" เรียบร้อย เก็บไว้ในคิวโทรซ้ำ',
+                'task'=>$task,
+            ]);
+        }
+
+        if($outcome==='callback'){
+            $dueDate=trim((string)($body['due_date']??''));
+            if($dueDate==='' || !preg_match('/^\d{4}-\d\d-\d\d$/D',$dueDate) || !checkdate((int)substr($dueDate,5,2),(int)substr($dueDate,8,2),(int)substr($dueDate,0,4))){
+                throw new InvalidArgumentException('กรุณาเลือกวันที่นัดโทรกลับให้ถูกต้อง');
+            }
+            $oldNote=trim((string)($task['note']??''));
+            if($rawNote===$oldNote){
+                $logTag="[นัดโทรกลับ {$dueDate}]";
+                $rawNote=$oldNote!==''?mb_substr($oldNote.' | '.$logTag,0,6000):$logTag;
+            }
+            $task['status']='callback';
+            $task['due_date']=$dueDate;
+            $task['note']=$rawNote;
+            if($donationId!=='')$task['donation_id']=$donationId;
+            if($contactId!=='')$task['contact_id']=$contactId;
+            if(empty($task['assigned_to']))$task['assigned_to']=$actorId;
+            $task['updated_at']=$now;
+            $task['version']++;
+            $this->store->transact([
+                ['collection'=>'tasks','id'=>$taskId,'record'=>$task,'summary'=>Schema::summary('tasks',$task),'expected_version'=>$taskPrevVer],
+                $this->auditChange('tasks',$taskId,'callcenter_callback'),
+            ]);
+            crm_json([
+                'ok'=>true,
+                'message'=>"ตั้งนัดโทรกลับวันที่ {$dueDate} เรียบร้อย",
+                'task'=>$task,
+            ]);
+        }
+
+        // Case: outcome === 'complete' -> Atomic 4-in-1 Transaction
+        $cName=trim((string)($body['contact_name']??''));
+        $cPhone=trim((string)($body['contact_phone']??''));
+        $cAddress=trim((string)($body['contact_address']??''));
+        $cProvince=trim((string)($body['contact_province']??''));
+        if(mb_strlen($cName)>350 || mb_strlen($cProvince)>350 || mb_strlen($cAddress)>6000){
+            throw new InvalidArgumentException('ข้อมูลชื่อหรือที่อยู่ยาวเกินกำหนด');
+        }
+        if($cPhone!==''){
+            if(!preg_match('/^[0-9+() \-.]{5,30}$/D',$cPhone)){
+                throw new InvalidArgumentException('รูปแบบเบอร์โทรศัพท์ไม่ถูกต้อง');
+            }
+            $cPhone=Schema::formatPhone($cPhone);
+        }
+        if($cProvince==='' && $cAddress!==''){
+            $cProvince=Schema::detectProvince($cAddress);
+        }
+
+        $hStatus=trim((string)($body['hadeeya_status']??'none'));
+        if(!in_array($hStatus,['receive','none'],true)){
+            throw new InvalidArgumentException('กรุณาเลือกว่าผู้บริจาค "ขอรับฮาดียะห์" หรือ "ไม่รับฮาดียะห์" ก่อนปิดงาน (หากยังไม่ได้คำตอบให้กดปุ่ม นัดโทรกลับ)');
+        }
+        $hId=$hStatus==='receive'?trim((string)($body['hadeeya_id']??'')):'';
+        $hQty=$hStatus==='receive'?max(1,min(100000,(int)($body['hadeeya_qty']??1))):0;
+
+        if($hStatus==='receive'){
+            if($hId==='')throw new InvalidArgumentException('กรุณาเลือกรายการของฮาดียะห์ที่ผู้บริจาคต้องการรับ');
+            $hRecord=$this->store->read('hadeeya',$hId);
+            if(!$hRecord || !empty($hRecord['deleted_at'])){
+                throw new InvalidArgumentException('ไม่พบรายการฮาดียะห์ที่เลือกในระบบ');
+            }
+            if($cAddress==='')throw new InvalidArgumentException('กรุณากรอกที่อยู่จัดส่งพัสดุให้ครบถ้วนก่อนบันทึกส่งฮาดียะห์');
+            if($donationId==='')throw new InvalidArgumentException('ไม่พบรายการบริจาคอ้างอิงสำหรับสร้างใบจัดส่ง กรุณาเลือกรายการบริจาค');
+        }
+
+        $changes=[];
+        $contactUpdated=false;
+        $donationUpdated=false;
+        $shipmentAction='none';
+        $stockDeducted=false;
+
+        // 1. Update Contact Profile & Address
+        $contact=null;
+        if($contactId!==''){
+            $contact=$this->store->read('contacts',$contactId);
+            if(!$contact || !empty($contact['deleted_at'])){
+                throw new InvalidArgumentException('ไม่พบโปรไฟล์สมาชิกที่เชื่อมโยง');
+            }
+            $conPrevVer=(int)$contact['version'];
+            if($cName!=='')$contact['name']=$cName;
+            if($cPhone!=='')$contact['phone']=$cPhone;
+            $contact['address']=$cAddress;
+            $contact['province']=$cProvince;
+            $contact['updated_at']=$now;
+            $contact['version']++;
+            $changes[]=['collection'=>'contacts','id'=>$contactId,'record'=>$contact,'summary'=>Schema::summary('contacts',$contact),'expected_version'=>$conPrevVer];
+            $changes[]=$this->auditChange('contacts',$contactId,'callcenter_address_updated');
+            $contactUpdated=true;
+        }
+
+        // 2. Update Donation Hadeeya Status & Item
+        if($donationId!==''){
+            $donation=$this->store->read('donations',$donationId);
+            if(!$donation || !empty($donation['deleted_at'])){
+                throw new InvalidArgumentException('ไม่พบรายการบริจาคที่อ้างอิง');
+            }
+            $donPrevVer=(int)$donation['version'];
+            $donation['hadeeya_status']=$hStatus;
+            $donation['hadeeya_id']=$hId;
+            $donation['hadeeya_qty']=$hQty;
+            $donation['updated_at']=$now;
+            $donation['version']++;
+            $changes[]=['collection'=>'donations','id'=>$donationId,'record'=>$donation,'summary'=>Schema::summary('donations',$donation),'expected_version'=>$donPrevVer];
+            $changes[]=$this->auditChange('donations',$donationId,'callcenter_hadeeya_updated');
+            $donationUpdated=true;
+        }
+
+        // 3. Create or Update Shipment + Auto FIFO Stock Deduction
+        if($donationId!==''){
+            $finalName=$cName!==''?$cName:(string)($contact['name']??'');
+            $finalPhone=$cPhone!==''?$cPhone:(string)($contact['phone']??'');
+            $shipNoteParts=array_filter([
+                $finalName!==''?'ผู้รับ: '.$finalName:'',
+                $finalPhone!==''?'โทร: '.$finalPhone:'',
+                $cAddress!==''?'ที่อยู่: '.$cAddress.($cProvince!==''?' จ.'.$cProvince:''):'',
+            ]);
+            $shipNote=implode(' | ',$shipNoteParts);
+
+            $existingShipSummary=null;
+            foreach($this->store->summaries('shipments') as $s){
+                if(($s['donation_id']??'')===$donationId && ($s['status']??'')!=='cancelled'){
+                    if(!$existingShipSummary || strcmp((string)($s['created_at']??''),(string)($existingShipSummary['created_at']??''))>0){
+                        $existingShipSummary=$s;
+                    }
+                }
+            }
+            $existingShip=$existingShipSummary?$this->store->read('shipments',(string)$existingShipSummary['id']):null;
+            if($existingShip && !empty($existingShip['deleted_at']))$existingShip=null;
+
+            if($hStatus==='receive' && $cAddress!==''){
+                if($existingShip){
+                    $shipId=(string)$existingShip['id'];
+                    $shipPrevVer=(int)$existingShip['version'];
+                    $prevShipStatus=(string)($existingShip['status']??'preparing');
+
+                    if(in_array($prevShipStatus,['shipped','delivered'],true)){
+                        $existingShip['note']=$shipNote;
+                        $existingShip['updated_at']=$now;
+                        $existingShip['version']++;
+                        $changes[]=['collection'=>'shipments','id'=>$shipId,'record'=>$existingShip,'summary'=>Schema::summary('shipments',$existingShip),'expected_version'=>$shipPrevVer];
+                        $changes[]=$this->auditChange('shipments',$shipId,'callcenter_address_updated');
+                        $shipmentAction='updated_existing';
+                        $stockDeducted=!empty($existingShip['stock_deducted']);
+                    } else {
+                        // Status is 'preparing' or 'returned' -> update address/item and ensure stock is properly deducted
+                        $wasDeducted=!empty($existingShip['stock_deducted']);
+                        $oldLotId=(string)($existingShip['deducted_lot_id']??$existingShip['lot_id']??'');
+                        $oldDeductedQty=max(1,(int)($existingShip['deducted_qty']??$existingShip['quantity']??1));
+                        $oldHId=(string)($existingShip['hadeeya_id']??'');
+
+                        if($prevShipStatus==='returned'){
+                            $oldTrk=trim((string)($existingShip['tracking_no']??''));
+                            if($oldTrk!=='')$shipNote.=" | ส่งใหม่แทนพัสดุตีกลับ ({$oldTrk})";
+                            $existingShip['tracking_no']='';
+                            $existingShip['sent_at']='';
+                            $existingShip['received_at']='';
+                        }
+                        $existingShip['status']='preparing';
+                        $existingShip['hadeeya_id']=$hId;
+                        $existingShip['quantity']=$hQty;
+                        $existingShip['note']=$shipNote;
+
+                        if($wasDeducted && $oldHId===$hId && $oldDeductedQty===$hQty){
+                            $stockDeducted=true;
+                        } else {
+                            $oldLot=($wasDeducted && $oldLotId!=='')?$this->store->read('stock_lots',$oldLotId):null;
+                            if($oldLot && !empty($oldLot['deleted_at']))$oldLot=null;
+
+                            // Find FIFO lot for new hadeeya_id
+                            $fifo=$this->findFifoLot($hId,$hQty);
+                            if(!$fifo && $oldLot && ($oldLot['hadeeya_id']??'')===$hId && ((int)$oldLot['quantity']+$oldDeductedQty)>=$hQty){
+                                $fifo=$oldLot;
+                            }
+
+                            if($oldLot && $fifo && $oldLot['id']===$fifo['id']){
+                                $lotPrev=(int)$oldLot['version'];
+                                $beforeQty=(int)$oldLot['quantity'];
+                                $afterQty=$beforeQty+$oldDeductedQty-$hQty;
+                                $oldLot['quantity']=$afterQty;
+                                $oldLot['updated_at']=$now;
+                                $oldLot['version']++;
+                                $existingShip['lot_id']=$oldLot['id'];
+                                $existingShip['stock_deducted']=true;
+                                $existingShip['deducted_lot_id']=$oldLot['id'];
+                                $existingShip['deducted_qty']=$hQty;
+                                $stockDeducted=true;
+                                $changes[]=['collection'=>'stock_lots','id'=>$oldLot['id'],'record'=>$oldLot,'summary'=>Schema::summary('stock_lots',$oldLot),'expected_version'=>$lotPrev];
+                                if($afterQty!==$beforeQty){
+                                    $movId=crm_id('mov');
+                                    $movType=$afterQty<$beforeQty?'issue':'receive';
+                                    $movDiff=abs($afterQty-$beforeQty);
+                                    $movement=['id'=>$movId,'version'=>1,'created_at'=>$now,'updated_at'=>$now,'deleted_at'=>null,'lot_id'=>$oldLot['id'],'movement'=>$movType,'quantity'=>$movDiff,'before'=>$beforeQty,'after'=>$afterQty,'reason'=>'ปรับยอดสต็อกอัตโนมัติจาก Call Center อัปเดตใบจัดส่ง #'.substr($shipId,0,12),'actor'=>$actorId];
+                                    $changes[]=['collection'=>'inventory_moves','id'=>$movId,'record'=>$movement,'summary'=>Schema::summary('inventory_moves',$movement)];
+                                }
+                            } else {
+                                if($oldLot){
+                                    $lotPrev=(int)$oldLot['version'];
+                                    $beforeQty=(int)$oldLot['quantity'];
+                                    $afterQty=$beforeQty+$oldDeductedQty;
+                                    $oldLot['quantity']=$afterQty;
+                                    $oldLot['updated_at']=$now;
+                                    $oldLot['version']++;
+                                    $movId=crm_id('mov');
+                                    $movement=['id'=>$movId,'version'=>1,'created_at'=>$now,'updated_at'=>$now,'deleted_at'=>null,'lot_id'=>$oldLot['id'],'movement'=>'receive','quantity'=>$oldDeductedQty,'before'=>$beforeQty,'after'=>$afterQty,'reason'=>'คืนสต็อกเดิมจากการเปลี่ยนรายการฮาดียะห์ในใบจัดส่ง #'.substr($shipId,0,12),'actor'=>$actorId];
+                                    $changes[]=['collection'=>'stock_lots','id'=>$oldLot['id'],'record'=>$oldLot,'summary'=>Schema::summary('stock_lots',$oldLot),'expected_version'=>$lotPrev];
+                                    $changes[]=['collection'=>'inventory_moves','id'=>$movId,'record'=>$movement,'summary'=>Schema::summary('inventory_moves',$movement)];
+                                    $existingShip['stock_deducted']=false;
+                                    $existingShip['deducted_lot_id']='';
+                                    $existingShip['deducted_qty']=0;
+                                    $existingShip['lot_id']='';
+                                }
+                                if($fifo){
+                                    $newLot=$this->store->read('stock_lots',(string)$fifo['id']);
+                                    if($newLot && empty($newLot['deleted_at']) && (int)$newLot['quantity']>=$hQty){
+                                        $lotPrev=(int)$newLot['version'];
+                                        $beforeQty=(int)$newLot['quantity'];
+                                        $afterQty=$beforeQty-$hQty;
+                                        $newLot['quantity']=$afterQty;
+                                        $newLot['updated_at']=$now;
+                                        $newLot['version']++;
+                                        $existingShip['lot_id']=$newLot['id'];
+                                        $existingShip['stock_deducted']=true;
+                                        $existingShip['deducted_lot_id']=$newLot['id'];
+                                        $existingShip['deducted_qty']=$hQty;
+                                        $stockDeducted=true;
+                                        $movId=crm_id('mov');
+                                        $movement=['id'=>$movId,'version'=>1,'created_at'=>$now,'updated_at'=>$now,'deleted_at'=>null,'lot_id'=>$newLot['id'],'movement'=>'issue','quantity'=>$hQty,'before'=>$beforeQty,'after'=>$afterQty,'reason'=>'ตัดสต็อกอัตโนมัติจาก Call Center (ใบจัดส่ง #'.substr($shipId,0,12).')','actor'=>$actorId];
+                                        $changes[]=['collection'=>'stock_lots','id'=>$newLot['id'],'record'=>$newLot,'summary'=>Schema::summary('stock_lots',$newLot),'expected_version'=>$lotPrev];
+                                        $changes[]=['collection'=>'inventory_moves','id'=>$movId,'record'=>$movement,'summary'=>Schema::summary('inventory_moves',$movement)];
+                                    }
+                                }
+                            }
+                        }
+
+                        $existingShip['updated_at']=$now;
+                        $existingShip['version']++;
+                        $changes[]=['collection'=>'shipments','id'=>$shipId,'record'=>$existingShip,'summary'=>Schema::summary('shipments',$existingShip),'expected_version'=>$shipPrevVer];
+                        $changes[]=$this->auditChange('shipments',$shipId,'callcenter_updated_preparing');
+                        $shipmentAction=$prevShipStatus==='returned'?'requeued_returned':'updated_existing';
+                    }
+                } else {
+                    // Create brand-new preparing shipment + deduct FIFO stock
+                    $shipId=crm_id('shp');
+                    $fifo=$this->findFifoLot($hId,$hQty);
+                    $lotId='';
+                    if($fifo){
+                        $lot=$this->store->read('stock_lots',(string)$fifo['id']);
+                        if($lot && empty($lot['deleted_at']) && (int)$lot['quantity']>=$hQty){
+                            $lotId=(string)$lot['id'];
+                            $lotPrev=(int)$lot['version'];
+                            $beforeQty=(int)$lot['quantity'];
+                            $afterQty=$beforeQty-$hQty;
+                            $lot['quantity']=$afterQty;
+                            $lot['updated_at']=$now;
+                            $lot['version']++;
+                            $stockDeducted=true;
+                            $movId=crm_id('mov');
+                            $movement=['id'=>$movId,'version'=>1,'created_at'=>$now,'updated_at'=>$now,'deleted_at'=>null,'lot_id'=>$lotId,'movement'=>'issue','quantity'=>$hQty,'before'=>$beforeQty,'after'=>$afterQty,'reason'=>'ตัดสต็อกอัตโนมัติจาก Call Center (สร้างใบจัดส่ง #'.substr($shipId,0,12).')','actor'=>$actorId];
+                            $changes[]=['collection'=>'stock_lots','id'=>$lotId,'record'=>$lot,'summary'=>Schema::summary('stock_lots',$lot),'expected_version'=>$lotPrev];
+                            $changes[]=['collection'=>'inventory_moves','id'=>$movId,'record'=>$movement,'summary'=>Schema::summary('inventory_moves',$movement)];
+                            $changes[]=$this->auditChange('inventory_moves',$movId,'callcenter_auto_issue');
+                        }
+                    }
+                    $newShip=[
+                        'id'=>$shipId,
+                        'version'=>1,
+                        'created_at'=>$now,
+                        'updated_at'=>$now,
+                        'deleted_at'=>null,
+                        'created_by'=>$actorId,
+                        'donation_id'=>$donationId,
+                        'hadeeya_id'=>$hId,
+                        'lot_id'=>$lotId,
+                        'quantity'=>$hQty,
+                        'delivery_company_id'=>'',
+                        'tracking_no'=>'',
+                        'status'=>'preparing',
+                        'sent_at'=>'',
+                        'received_at'=>'',
+                        'note'=>$shipNote,
+                        'proof_file_id'=>'',
+                        'stock_deducted'=>$stockDeducted,
+                        'deducted_lot_id'=>$stockDeducted?$lotId:'',
+                        'deducted_qty'=>$stockDeducted?$hQty:0,
+                    ];
+                    $changes[]=['collection'=>'shipments','id'=>$shipId,'record'=>$newShip,'summary'=>Schema::summary('shipments',$newShip)];
+                    $changes[]=$this->auditChange('shipments',$shipId,'callcenter_auto_created');
+                    $shipmentAction='created';
+                }
+            } elseif($hStatus==='none' && $existingShip && ($existingShip['status']??'')==='preparing'){
+                $shipId=(string)$existingShip['id'];
+                $shipPrevVer=(int)$existingShip['version'];
+                if(!empty($existingShip['stock_deducted'])){
+                    $oldLotId=(string)($existingShip['deducted_lot_id']??$existingShip['lot_id']??'');
+                    $restoreQty=max(1,(int)($existingShip['deducted_qty']??$existingShip['quantity']??1));
+                    $oldLot=$oldLotId!==''?$this->store->read('stock_lots',$oldLotId):null;
+                    if($oldLot && empty($oldLot['deleted_at'])){
+                        $lotPrev=(int)$oldLot['version'];
+                        $beforeQty=(int)$oldLot['quantity'];
+                        $afterQty=$beforeQty+$restoreQty;
+                        $oldLot['quantity']=$afterQty;
+                        $oldLot['updated_at']=$now;
+                        $oldLot['version']++;
+                        $existingShip['stock_deducted']=false;
+                        $movId=crm_id('mov');
+                        $movement=['id'=>$movId,'version'=>1,'created_at'=>$now,'updated_at'=>$now,'deleted_at'=>null,'lot_id'=>$oldLotId,'movement'=>'receive','quantity'=>$restoreQty,'before'=>$beforeQty,'after'=>$afterQty,'reason'=>'คืนสต็อกอัตโนมัติ (ผู้บริจาคแจ้งไม่รับฮาดียะห์ ยกเลิกใบจัดส่ง #'.substr($shipId,0,12).')','actor'=>$actorId];
+                        $changes[]=['collection'=>'stock_lots','id'=>$oldLotId,'record'=>$oldLot,'summary'=>Schema::summary('stock_lots',$oldLot),'expected_version'=>$lotPrev];
+                        $changes[]=['collection'=>'inventory_moves','id'=>$movId,'record'=>$movement,'summary'=>Schema::summary('inventory_moves',$movement)];
+                    }
+                }
+                $existingShip['status']='cancelled';
+                $existingShip['updated_at']=$now;
+                $existingShip['version']++;
+                $changes[]=['collection'=>'shipments','id'=>$shipId,'record'=>$existingShip,'summary'=>Schema::summary('shipments',$existingShip),'expected_version'=>$shipPrevVer];
+                $changes[]=$this->auditChange('shipments',$shipId,'callcenter_cancelled');
+                $shipmentAction='cancelled';
+            }
+        }
+
+        // 4. Mark Task as Done
+        $oldNote=trim((string)($task['note']??''));
+        if($rawNote===$oldNote){
+            $doneTag=$hStatus==='receive'?"[ปิดงาน {$thaiStamp}: ยืนยันที่อยู่และส่งฮาดียะห์]":"[ปิดงาน {$thaiStamp}: อัปเดตข้อมูลแล้ว (ไม่รับฮาดียะห์)]";
+            $rawNote=$oldNote!==''?mb_substr($oldNote.' | '.$doneTag,0,6000):$doneTag;
+        }
+        $task['status']='done';
+        $task['note']=$rawNote;
+        if($contactId!=='')$task['contact_id']=$contactId;
+        if($donationId!=='')$task['donation_id']=$donationId;
+        if(empty($task['assigned_to']))$task['assigned_to']=$actorId;
+        $task['updated_at']=$now;
+        $task['version']++;
+        $changes[]=['collection'=>'tasks','id'=>$taskId,'record'=>$task,'summary'=>Schema::summary('tasks',$task),'expected_version'=>$taskPrevVer];
+        $changes[]=$this->auditChange('tasks',$taskId,'callcenter_completed');
+
+        $this->store->transact($changes);
+
+        $msgParts=['✓ บันทึกข้อมูลและปิดงานเรียบร้อย'];
+        if($shipmentAction==='created'){
+            $msgParts[]=$stockDeducted?'สร้างรายการเตรียมจัดส่ง + ตัดสต็อกอัตโนมัติแล้ว':'สร้างรายการเตรียมจัดส่งแล้ว (รอคลังเติมสต็อกเพื่อตัดล็อต)';
+        } elseif($shipmentAction==='requeued_returned'){
+            $msgParts[]=$stockDeducted?'อัปเดตที่อยู่ใหม่ส่งซ้ำ + ตัดสต็อกอัตโนมัติแล้ว':'อัปเดตที่อยู่ใหม่เป็นเตรียมจัดส่งแล้ว';
+        } elseif($shipmentAction==='updated_existing'){
+            $msgParts[]='อัปเดตที่อยู่และฮาดียะห์ในใบจัดส่งเดิมแล้ว (ไม่สร้างซ้ำ)';
+        } elseif($shipmentAction==='cancelled'){
+            $msgParts[]='ยกเลิกใบจัดส่งเดิมและคืนสต็อกแล้ว';
+        }
+
+        crm_json([
+            'ok'=>true,
+            'message'=>implode(' · ',$msgParts),
+            'summary'=>[
+                'contact_updated'=>$contactUpdated,
+                'donation_updated'=>$donationUpdated,
+                'shipment_action'=>$shipmentAction,
+                'stock_deducted'=>$stockDeducted,
+                'task_status'=>'done',
+            ],
+            'task'=>$task,
+        ]);
+    }
+    private function callcenterSync(string $method): never {
+        if($method!=='POST')crm_json(['error'=>'Method not allowed'],405);
+        $this->auth->require('tasks','write');
+        $now=crm_now();
+        $actorId=$this->auth->current()['id'];
+
+        $contacts=[];
+        foreach($this->store->summaries('contacts') as $c)$contacts[$c['id']]=$c;
+        $hadeeyas=[];
+        foreach($this->store->summaries('hadeeya') as $h)$hadeeyas[$h['id']]=$h['name']??'';
+
+        $activeTaskDonIds=[];
+        $activeTaskContactIds=[];
+        foreach($this->store->summaries('tasks') as $t){
+            if(in_array($t['status']??'open',['done','unreachable'],true))continue;
+            if(!empty($t['donation_id']))$activeTaskDonIds[$t['donation_id']]=true;
+            if(!empty($t['contact_id']))$activeTaskContactIds[$t['contact_id']]=true;
+        }
+
+        $donations=iterator_to_array($this->store->summaries('donations'),false);
+        usort($donations,fn($a,$b)=>strcmp((string)($b['created_at']??''),(string)($a['created_at']??'')));
+
+        $changes=[];
+        $createdCount=0;
+        $queuedContacts=[];
+
+        foreach($donations as $d){
+            if(($d['status']??'')==='cancelled')continue;
+            $donId=(string)$d['id'];
+            $cid=(string)($d['contact_id']??'');
+            if(isset($activeTaskDonIds[$donId]))continue;
+            if($cid!=='' && (isset($activeTaskContactIds[$cid]) || isset($queuedContacts[$cid])))continue;
+
+            $con=$cid!==''?($contacts[$cid]??null):null;
+            $cName=(string)($con['name']??'ผู้บริจาค');
+            $cPhone=trim((string)($con['phone']??''));
+            $cAddr=trim((string)($con['address']??''));
+            $hasAddr=$cAddr!=='';
+
+            $hStatus=(string)($d['hadeeya_status']??'');
+            $hId=trim((string)($d['hadeeya_id']??''));
+            $hQty=max(1,(int)($d['hadeeya_qty']??1));
+            $hName=$hId!==''?($hadeeyas[$hId]??'ของฮาดียะห์'):'';
+
+            $needFollowUp=(!$hasAddr) || $hStatus==='pending' || ($hStatus==='receive' && $hId==='');
+            if(!$needFollowUp)continue;
+
+            $amtFmt=number_format(((int)($d['amount_satang']??0))/100,2);
+            if($hStatus==='receive' && !$hasAddr){
+                $tTitle="📞 โทรขอที่อยู่จัดส่งฮาดียะห์: ".($hName?:'ระบุรายการฮาดียะห์')." ({$cName})";
+                $tPriority='high';
+            } elseif($hStatus==='receive' && $hId===''){
+                $tTitle="📞 โทรสอบถามรายการฮาดียะห์ที่ต้องการรับ: {$cName} (฿{$amtFmt})";
+                $tPriority='high';
+            } elseif($hStatus==='pending'){
+                $tTitle="📞 โทรสอบถามฮาดียะห์และที่อยู่: {$cName} (฿{$amtFmt})";
+                $tPriority='normal';
+            } else {
+                $tTitle="📞 โทรสอบถามที่อยู่และข้อมูลฮาดียะห์: {$cName} (฿{$amtFmt})";
+                $tPriority='normal';
+            }
+            $noteParts=array_filter([
+                "ยอดบริจาค: ฿{$amtFmt}",
+                $hName!==''?"ขอรับฮาดียะห์: {$hName} ({$hQty} ชิ้น)":($hStatus==='pending'?'ระบุ: รอแจ้งของฮาดียะห์ภายหลัง':''),
+                $cPhone!==''?"โทร: {$cPhone}":'',
+                $hasAddr?"ที่อยู่: {$cAddr}":'⚠️ ยังไม่มีที่อยู่จัดส่งในระบบ',
+            ]);
+            $changes=array_merge($changes,$this->buildAutoTaskChange(
+                $tTitle,
+                $cid,
+                $actorId,
+                $tPriority,
+                implode(' | ',$noteParts),
+                $now,
+                $donId
+            ));
+            if($cid!=='')$queuedContacts[$cid]=true;
+            $createdCount++;
+            if($createdCount>=200)break;
+        }
+
+        if($changes){
+            $this->store->transact($changes);
+        }
+
+        crm_json([
+            'ok'=>true,
+            'created_count'=>$createdCount,
+            'message'=>$createdCount>0?"ดึงรายการข้อมูลไม่ครบเข้าคิว Call Center เพิ่ม {$createdCount} รายการ":"ข้อมูลในคิวเป็นปัจจุบันแล้ว ไม่พบรายการตกหล่นเพิ่มเติม",
         ]);
     }
     private function httpPostJson(string $url,string $bodyJson): array {
