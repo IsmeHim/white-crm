@@ -34,6 +34,10 @@ final class Auth {
             'dashboard', 'wallboard', 'contacts', 'campaigns', 'donations',
             'receivers', 'tasks', 'feedback',
         ],
+        'live'       => [
+            'dashboard', 'wallboard', 'contacts', 'campaigns', 'receivers',
+            'donations', 'announcements',
+        ],
         'warehouse'  => [
             'dashboard', 'wallboard', 'hadeeya', 'stock_lots', 'inventory_moves',
             'delivery_companies', 'shipments', 'donations',
@@ -60,6 +64,7 @@ final class Auth {
             'manager'    => 'ผู้จัดการ',
             'finance'    => 'การเงิน',
             'callcenter' => 'Call Center',
+            'live'       => 'เจ้าหน้าที่รายการสด',
             'warehouse'  => 'คลังสินค้า',
             'auditor'    => 'ผู้ตรวจสอบ',
             'viewer'     => 'ผู้ดูข้อมูล',
@@ -117,6 +122,11 @@ final class Auth {
             return false;
         }
 
+        // Live broadcast operators can only create/update contacts and donations
+        if ($role === 'live' && $action !== 'read' && !in_array($module, ['contacts', 'donations'], true)) {
+            return false;
+        }
+
         if (($module === 'reports' || $module === 'wallboard') && $action !== 'read') {
             return false;
         }
@@ -125,7 +135,7 @@ final class Auth {
             return false;
         }
 
-        if ($action === 'delete' && $role !== 'manager') {
+        if ($action === 'delete' && $role !== 'manager' && !($role === 'live' && in_array($module, ['contacts', 'donations'], true))) {
             return false;
         }
 

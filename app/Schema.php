@@ -45,9 +45,14 @@ final class Schema {
                 'receiver_id'=>['label'=>'ผู้รับแจ้งยอด / ช่องทาง','type'=>'relation','module'=>'receivers','placeholder'=>'คลิกเพื่อเลือกผู้รับแจ้งยอด (ถ้ามี)…'],
                 'amount_satang'=>['label'=>'จำนวนเงินบริจาค (บาท)','type'=>'money','required'=>true,'placeholder'=>'ระบุยอดเงิน เช่น 500.00 หรือ 1500.00'],
                 'donated_at'=>['label'=>'วันที่บริจาค','type'=>'date','required'=>true],
-                'status'=>['label'=>'สถานะการตรวจสอบ','type'=>'select','options'=>['pending'=>'รอตรวจสอบ','confirmed'=>'ยืนยันแล้ว','cancelled'=>'ยกเลิก'],'placeholder'=>'— เลือกสถานะ (ค่าเริ่มต้น: รอตรวจสอบ) —'],
-                'barcode'=>['label'=>'Barcode / เลขอ้างอิงสลิป','type'=>'text','auto_code'=>true,'placeholder'=>'เว้นว่างเพื่อสร้างรหัสอัตโนมัติ (เช่น RCP-20261111-001) หรือพิมพ์เอง…'],
-                'channel'=>['label'=>'ช่องทางการชำระเงิน','type'=>'select','options'=>['bank'=>'โอนเงินธนาคาร / QR','cash'=>'เงินสด','other'=>'อื่น ๆ'],'placeholder'=>'— เลือกช่องทางชำระเงิน —'],
+                'hadeeya_status'=>['label'=>'สถานะ','type'=>'select','options'=>[
+                    'contacting'=>'อยู่ระหว่างการติดต่อ',
+                    'confirmed_call'=>'โทรยืนยันแล้ว',
+                    'no_answer'=>'ไม่รับสาย',
+                    'wrong_number'=>'เบอร์ผิดพลาด',
+                    'self_pickup'=>'มารับของเอง',
+                    'no_hadeeya'=>'ไม่รับของฮาดียะห์',
+                ],'placeholder'=>'— เลือกสถานะ (ค่าเริ่มต้น: อยู่ระหว่างการติดต่อ) —'],
                 'distribution_period'=>['label'=>'ตัวเลือกการกระจายบุญ','type'=>'select','options'=>[
                     'once'=>'ครั้งเดียว / ปกติ',
                     'all_year'=>'บริจาคตลอดทั้งปี',
@@ -60,12 +65,11 @@ final class Schema {
                     'day'=>'กลางวัน',
                     'night'=>'กลางคืน'
                 ],'placeholder'=>'— เลือกรูปแบบการบริจาค —'],
-                'hadeeya_status'=>['label'=>'ความประสงค์รับฮาดียะห์','type'=>'select','options'=>['none'=>'ไม่รับของฮาดียะห์','receive'=>'ขอรับของฮาดียะห์','pending'=>'รอแจ้งภายหลัง (ให้ Call Center โทรถาม)'],'placeholder'=>'— เลือกความต้องการรับฮาดียะห์ (ค่าเริ่มต้น: ไม่รับ) —'],
-                'hadeeya_id'=>['label'=>'ของฮาดียะห์ที่ขอรับ','type'=>'relation','module'=>'hadeeya','placeholder'=>'คลิกเพื่อเลือกของฮาดียะห์ (ถ้ามี)…'],
+                'hadeeya_id'=>['label'=>'รายการฮาดียะห์','type'=>'relation','module'=>'hadeeya','placeholder'=>'คลิกเพื่อเลือกของฮาดียะห์ (ถ้ามี)…'],
                 'hadeeya_qty'=>['label'=>'จำนวนฮาดียะห์ (ชิ้น)','type'=>'integer','placeholder'=>'ระบุจำนวนชิ้น (เช่น 1)'],
                 'note'=>['label'=>'หมายเหตุการบริจาค','type'=>'textarea','placeholder'=>'เช่น โอนเข้าบัญชีธนาคารกสิกรไทย เวลา 14:30 น. / ขอรับฮาดียะห์…'],
                 'legacy_id'=>['label'=>'รหัสระบบเก่า','type'=>'text','placeholder'=>'รหัสอ้างอิงจากระบบเดิม (เว้นว่างได้)'],
-            ],'columns'=>['barcode','contact_id','campaign_id','amount_satang','status','donated_at']],
+            ],'columns'=>['contact_phone','campaign_id','amount_satang','hadeeya_id','hadeeya_status']],
             'hadeeya'=>['label'=>'รายการฮาดียะห์','icon'=>'gift','prefix'=>'had','fields'=>[
                 'name'=>['label'=>'ชื่อรายการฮาดียะห์ (ของที่ระลึก)','type'=>'text','required'=>true,'placeholder'=>'เช่น หนังสืออัลกุรอานแปลไทย, ปฏิทินตั้งโต๊ะ White Channel'],
                 'sku'=>['label'=>'รหัสสินค้า (SKU)','type'=>'text','auto_code'=>true,'placeholder'=>'เว้นว่างเพื่อรันรหัสอัตโนมัติ (เช่น HDY-001) หรือพิมพ์เอง…'],
@@ -186,10 +190,9 @@ final class Schema {
             if(($out['active']??'')==='')$out['active']='1';
         }
         if($collection==='donations'){
-            if(empty($out['status']))$out['status']='pending';
-            if(empty($out['channel']))$out['channel']='bank';
+            $out['status']='confirmed';
+            if(empty($out['hadeeya_status']))$out['hadeeya_status']='contacting';
             if(empty($out['distribution_period']))$out['distribution_period']='once';
-            if($create && ($out['barcode']??'')==='')$out['barcode']=self::nextCode($store,'donations','barcode','RCP-'.gmdate('Ymd').'-');
         }
         if($collection==='hadeeya'){
             if(($out['sku']??'')==='')$out['sku']=self::nextCode($store,'hadeeya','sku','HDY-');
@@ -304,6 +307,9 @@ final class Schema {
             $value=$record[$key]??'';
             if($field['type']==='textarea')$value=mb_substr((string)$value,0,100);
             $summary[$key]=$value;
+        }
+        if($collection==='donations'){
+            $summary['status']='confirmed';
         }
         return $summary;
     }

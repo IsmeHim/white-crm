@@ -133,10 +133,11 @@
   }
   const roleAllows=(module,write=false)=>{
     const role=state.user?.role;if(role==='admin')return true;
-    const allow={manager:['dashboard','wallboard','reports','contacts','campaigns','categories','donations','receivers','hadeeya','stock_lots','inventory_moves','shipments','delivery_companies','tasks','feedback','announcements'],finance:['dashboard','wallboard','reports','contacts','campaigns','donations','receivers'],callcenter:['dashboard','wallboard','contacts','campaigns','donations','receivers','tasks','feedback'],warehouse:['dashboard','wallboard','hadeeya','stock_lots','inventory_moves','shipments','delivery_companies','donations'],auditor:['dashboard','wallboard','reports','contacts','campaigns','categories','donations','receivers','hadeeya','stock_lots','inventory_moves','shipments','delivery_companies','tasks','feedback','announcements','audit'],viewer:['dashboard','wallboard','announcements']};
+    const allow={manager:['dashboard','wallboard','reports','contacts','campaigns','categories','donations','receivers','hadeeya','stock_lots','inventory_moves','shipments','delivery_companies','tasks','feedback','announcements'],finance:['dashboard','wallboard','reports','contacts','campaigns','donations','receivers'],callcenter:['dashboard','wallboard','contacts','campaigns','donations','receivers','tasks','feedback'],live:['dashboard','wallboard','contacts','campaigns','donations','receivers','announcements'],warehouse:['dashboard','wallboard','hadeeya','stock_lots','inventory_moves','shipments','delivery_companies','donations'],auditor:['dashboard','wallboard','reports','contacts','campaigns','categories','donations','receivers','hadeeya','stock_lots','inventory_moves','shipments','delivery_companies','tasks','feedback','announcements','audit'],viewer:['dashboard','wallboard','announcements']};
     if(module==='settings')return true;
     if(!allow[role]?.includes(module))return false;
     if(write&&['viewer','auditor'].includes(role))return false;
+    if(write&&role==='live'&&!['contacts','donations'].includes(module))return false;
     return true;
   };
   const labelFor=m=>state.modules[m]?.label||({dashboard:'ภาพรวมระบบ',wallboard:'จอสดระดมทุน (LIVE)',reports:'รายงานและสถิติ',users:'ผู้ใช้งานและสิทธิ์',audit:'ประวัติการทำงาน',settings:'ตั้งค่าส่วนตัว'}[m]||m);
@@ -207,13 +208,13 @@
       if(!wbAudioCtx) wbAudioCtx = new Ctx();
       if(wbAudioCtx.state === 'suspended') wbAudioCtx.resume();
       const now = wbAudioCtx.currentTime;
-      [[587.33, 0, 0.3], [880.0, 0.12, 0.48]].forEach(([freq, offset, dur]) => {
+      [[587.33, 0, 0.38], [880.0, 0.14, 0.65]].forEach(([freq, offset, dur]) => {
         const osc = wbAudioCtx.createOscillator();
         const gain = wbAudioCtx.createGain();
-        osc.type = 'sine';
+        osc.type = 'triangle';
         osc.frequency.setValueAtTime(freq, now + offset);
         gain.gain.setValueAtTime(0.001, now + offset);
-        gain.gain.exponentialRampToValueAtTime(0.11, now + offset + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.18, now + offset + 0.03);
         gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + dur);
         osc.connect(gain);
         gain.connect(wbAudioCtx.destination);
@@ -243,7 +244,7 @@
 
     const scenePresets = {
       all:     { hero:true,  goal:true,  kpis:true,  map:true,  ranking:true,  feed:true  },
-      hero:    { hero:true,  goal:true,  kpis:false, map:false, ranking:false, feed:false },
+      hero:    { hero:true,  goal:true,  kpis:true,  map:false, ranking:false, feed:false },
       ranking: { hero:false, goal:false, kpis:false, map:false, ranking:true,  feed:false },
       map:     { hero:false, goal:false, kpis:false, map:true,  ranking:false, feed:false },
       geo:     { hero:false, goal:false, kpis:false, map:true,  ranking:true,  feed:false },
@@ -288,17 +289,13 @@
     let currentData = initialData;
     let displayedSatang = Number(initialData.confirmed_satang || 0);
     let animFrame = null;
-    let bumpTimer = null;
     let seenIds = new Set((initialData.recent_feed || []).map(x => x.id));
     let highlightedIds = new Set();
     let pulseProvince = (initialData.recent_feed || []).find(x => x.province)?.province || (initialData.top_provinces?.[0]?.province || '');
     let celebrateTimer = null;
     let wakeLockSentinel = null;
-
-    let prevProvAmounts = { ...(initialData.province_amounts || {}) };
-    let prevProvRanks = {};
-    (initialData.top_provinces || []).forEach((p, idx) => { prevProvRanks[p.province] = idx + 1; });
-    const activeProvHits = new Map();
+    let isMapDragging = false;
+    let isSceneTransitioning = false;
 
     const geoProvLookup = {};
     if(thGeo?.provinces){ thGeo.provinces.forEach(gp => { geoProvLookup[gp.th] = gp; }); }
@@ -309,10 +306,10 @@
 
       <div class="wb-topbar">
         <div class="wb-brand">
-          <span class="wb-live-pill"><i class="wb-live-dot"></i> LIVE FUNDRAISING</span>
+          <span class="wb-live-pill"><i class="wb-live-dot"></i> LIVE</span>
           <div>
             <div class="wb-brand-title">WHITE CHANNEL · จอสดรายงานยอดระดมทุน</div>
-            <div class="wb-brand-sub">เลือกฉากออกจอทีวีสดได้อิสระ · อัปเดตอัตโนมัติทุก 5 วินาที</div>
+            <div class="wb-brand-sub">อัปเดตข้อมูลอัตโนมัติทุก 5 วินาที</div>
           </div>
           <div class="wb-clock" id="wb-clock">--:--:-- น.</div>
         </div>
@@ -325,7 +322,7 @@
           </div>
           <button type="button" class="wb-ctrl-btn ${soundOn?'active':''}" id="wb-sound-btn" title="เปิด/ปิดเสียงกระดิ่งเมื่อมียอดบริจาคใหม่">${soundOn?'🔔 เสียงเปิด':'🔕 ปิดเสียง'}</button>
           <button type="button" class="wb-ctrl-btn ${strictPrivacy?'active':''}" id="wb-privacy-btn" title="สลับโหมดซ่อนชื่อผู้บริจาคทั้งหมดบนหน้าจอ">${strictPrivacy?'👁 ซ่อนชื่อทั้งหมด':'👁 แสดงชื่อย่อ'}</button>
-          <button type="button" class="wb-ctrl-btn" id="wb-test-alert-btn" title="ทดสอบเสียงกระดิ่งและแบนเนอร์ฉลองยอดใหม่ก่อนออกอากาศ">✦ ทดสอบ</button>
+          <button type="button" class="wb-ctrl-btn" id="wb-test-alert-btn" title="ทดสอบเสียงกระดิ่งและแบนเนอร์ฉลองยอดใหม่">✦ ทดสอบ</button>
           <button type="button" class="wb-ctrl-btn fullscreen-btn" id="wb-fullscreen-btn">⛶ เต็มจอทีวี</button>
         </div>
       </div>
@@ -358,7 +355,7 @@
             <button type="button" class="wb-ctrl-btn" id="wb-picker-btn">🎛 ผสมส่วนเอง ▾</button>
             <div class="wb-widget-popover hidden" id="wb-widget-popover">
               <div class="wb-popover-title"><span>เลือกส่วนที่ต้องการให้ออกจอ LIVE</span><small class="muted">เลือกผสมได้</small></div>
-              <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="hero"> <span>💰 ยอดบริจาคหลัก (ตัวเลขใหญ่)</span></label>
+              <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="hero"> <span>💰 ยอดบริจาคหลัก</span></label>
               <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="goal"> <span>🎯 หลอดความคืบหน้าเป้าหมาย</span></label>
               <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="kpis"> <span>📊 การ์ดสถิติย่อย 4 ช่อง</span></label>
               <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="map"> <span>🗺️ แผนที่ประเทศไทย 77 จังหวัด</span></label>
@@ -393,63 +390,103 @@
     updateClock();
     const clockTimer = setInterval(updateClock, 1000);
 
-    const animateCounterTo = (targetSatang, provRolls = []) => {
-      if(animFrame) cancelAnimationFrame(animFrame);
-      const heroAmtEl = $('#wb-hero-amount');
-      const soloAmtEl = $('#wb-solo-total-amount');
-      const soloBoxEl = $('#wb-solo-total-box');
-      const startVal = displayedSatang;
-      const diff = targetSatang - startVal;
+    const activeRollTimers = new WeakMap();
+    const spawnDeltaPop = (boxEl, deltaSatang) => {
+      if(!boxEl || !(deltaSatang > 0)) return;
+      boxEl.querySelectorAll('.wb-delta-pop').forEach(n => n.remove());
+      const badge = document.createElement('span');
+      badge.className = 'wb-delta-pop';
+      badge.textContent = `+${money(deltaSatang)}`;
+      boxEl.appendChild(badge);
+      setTimeout(() => badge.remove(), 1800);
+    };
 
-      if(diff !== 0 || provRolls.length > 0){
-        heroAmtEl?.classList.add('is-bumping');
-        soloBoxEl?.classList.add('is-bumping');
-        if(bumpTimer) clearTimeout(bumpTimer);
-        bumpTimer = setTimeout(() => {
-          $('#wb-hero-amount')?.classList.remove('is-bumping');
-          $('#wb-solo-total-box')?.classList.remove('is-bumping');
-        }, 1600);
+    const pulseBoxEl = (boxEl) => {
+      if(!boxEl) return;
+      boxEl.classList.remove('is-pulsing');
+      void boxEl.offsetWidth;
+      boxEl.classList.add('is-pulsing');
+      setTimeout(() => boxEl.classList.remove('is-pulsing'), 1400);
+    };
+
+    const rollMoneyElement = (el, fromSatang, toSatang, opts = {}) => {
+      if(!el) return;
+      const prefix = opts.prefix || '';
+      const duration = opts.duration || 1150;
+      const boxEl = opts.boxEl || el.closest('.wb-hero-amount-wrap, .wb-ranking-solo-total, .wb-solo-prov-card, .wb-top-prov-row, .wb-kpi-box');
+      const prevFrame = activeRollTimers.get(el);
+      if(prevFrame) cancelAnimationFrame(prevFrame);
+
+      const startVal = Math.max(0, Math.round(fromSatang));
+      const endVal = Math.max(0, Math.round(toSatang));
+      const diff = endVal - startVal;
+
+      if(opts.pulse && boxEl){
+        pulseBoxEl(boxEl);
+        if(opts.deltaSatang > 0) spawnDeltaPop(boxEl, opts.deltaSatang);
       }
 
-      if(diff === 0 && !provRolls.length){
-        if(heroAmtEl) heroAmtEl.textContent = money(targetSatang);
-        if(soloAmtEl) soloAmtEl.textContent = money(targetSatang);
+      if(diff === 0){
+        el.classList.remove('wb-num-rolling');
+        el.textContent = prefix + money(endVal);
         return;
       }
 
+      el.classList.add('wb-num-rolling');
       const startTime = performance.now();
-      const duration = 750;
+
       const step = (ts) => {
+        if(!el.isConnected) return;
         const t = Math.min(1, (ts - startTime) / duration);
         const eased = 1 - Math.pow(1 - t, 3);
         const cur = Math.round(startVal + diff * eased);
-        displayedSatang = cur;
-        const hEl = $('#wb-hero-amount');
-        const sEl = $('#wb-solo-total-amount');
-        if(hEl) hEl.textContent = money(cur);
-        if(sEl) sEl.textContent = money(cur);
-
-        provRolls.forEach(({ province, fromSatang, toSatang }) => {
-          const pCur = Math.round(fromSatang + (toSatang - fromSatang) * eased);
-          shellEl.querySelectorAll(`[data-wb-prov-amt="${CSS.escape(province)}"]`).forEach(el => {
-            el.textContent = money(pCur);
-          });
-        });
+        if(opts.trackHero) displayedSatang = cur;
 
         if(t < 1){
-          animFrame = requestAnimationFrame(step);
+          el.textContent = prefix + money(cur);
+          activeRollTimers.set(el, requestAnimationFrame(step));
         } else {
-          displayedSatang = targetSatang;
-          if(hEl) hEl.textContent = money(targetSatang);
-          if(sEl) sEl.textContent = money(targetSatang);
-          provRolls.forEach(({ province, toSatang }) => {
-            shellEl.querySelectorAll(`[data-wb-prov-amt="${CSS.escape(province)}"]`).forEach(el => {
-              el.textContent = money(toSatang);
-            });
-          });
+          if(opts.trackHero) displayedSatang = endVal;
+          el.classList.remove('wb-num-rolling');
+          el.textContent = prefix + money(endVal);
+          activeRollTimers.delete(el);
         }
       };
-      animFrame = requestAnimationFrame(step);
+      activeRollTimers.set(el, requestAnimationFrame(step));
+    };
+
+    const triggerMoneyInAnimation = (deltaSatang, provinceName = '') => {
+      const delta = Math.max(100, Number(deltaSatang || 0));
+      const totalConfirmed = Number(currentData.confirmed_satang || 0);
+      const fromTotal = Math.max(0, totalConfirmed - delta);
+
+      const heroEl = $('#wb-hero-amount');
+      if(heroEl){
+        rollMoneyElement(heroEl, fromTotal, totalConfirmed, { pulse: true, deltaSatang: delta, duration: 1200, trackHero: true });
+      }
+      const soloTotalEl = $('#wb-solo-total-amount');
+      if(soloTotalEl){
+        rollMoneyElement(soloTotalEl, fromTotal, totalConfirmed, { pulse: true, deltaSatang: delta, duration: 1200 });
+      }
+      const kpiTodayEl = $('#wb-kpi-today-amount');
+      if(kpiTodayEl){
+        const todayTot = Number(currentData.today_confirmed_satang || 0);
+        rollMoneyElement(kpiTodayEl, Math.max(0, todayTot - delta), todayTot, { pulse: true, deltaSatang: delta, duration: 1150 });
+      }
+      if(provinceName){
+        shellEl.querySelectorAll('[data-wb-prov-amt]').forEach(pEl => {
+          if(pEl.dataset.wbProvAmt === provinceName){
+            const pTarget = Number((currentData.province_amounts || {})[provinceName] || delta);
+            const pFrom = Math.max(0, pTarget - delta);
+            rollMoneyElement(pEl, pFrom, pTarget, { pulse: true, deltaSatang: delta, duration: 1200 });
+          }
+        });
+        const hoverPillStrong = $('#wb-map-hover-pill strong');
+        if(hoverPillStrong && (wbHoveredProv || pulseProvince) === provinceName){
+          const pTarget = Number((currentData.province_amounts || {})[provinceName] || delta);
+          rollMoneyElement(hoverPillStrong, Math.max(0, pTarget - delta), pTarget, { duration: 1150 });
+        }
+      }
     };
 
     const showCelebration = (item) => {
@@ -457,11 +494,16 @@
       const slot = $('#wb-celebrate-slot');
       if(!slot || !item) return;
       const who = strictPrivacy ? 'ผู้มีจิตศรัทธา' : (item.donor_short || 'ผู้มีจิตศรัทธา');
-      const provTxt = item.province ? ` · จ.${item.province}` : '';
+      const provTxt = item.province ? ` (จ.${item.province})` : '';
+      const amt = Number(item.amount_satang || 0);
       slot.className = 'wb-celebrate';
-      slot.innerHTML = `<div class="wb-celebrate-main"><span class="wb-celebrate-badge">รายการใหม่</span> <strong>${esc(who + provTxt)}</strong> <span class="muted">${esc(item.campaign_name || '')}</span></div><span class="wb-celebrate-amt">+${esc(money(item.amount_satang))}</span>`;
+      slot.innerHTML = `<div class="wb-celebrate-main"><span>🎉 ยอดร่วมบุญใหม่!</span> <strong>${esc(who + provTxt)}</strong> <span>ร่วมบริจาคใน ${esc(item.campaign_name || '')}</span></div><span class="wb-celebrate-amt" id="wb-celebrate-amt">+${esc(money(amt))}</span>`;
+      const celAmtEl = $('#wb-celebrate-amt');
+      if(celAmtEl && amt > 0){
+        rollMoneyElement(celAmtEl, 0, amt, { prefix: '+', duration: 950 });
+      }
       if(celebrateTimer) clearTimeout(celebrateTimer);
-      celebrateTimer = setTimeout(() => { slot.className = 'hidden'; }, 6000);
+      celebrateTimer = setTimeout(() => { slot.className = 'hidden'; }, 7500);
     };
 
     const [baseMapX, baseMapY, baseMapW, baseMapH] = thGeo?.viewBox || [0, 0, 608, 1080];
@@ -472,7 +514,7 @@
       if(!thGeo?.provinces?.length) return '<div class="muted mini">กำลังเตรียมแผนที่…</div>';
       const provAmts = data.province_amounts || {};
       const maxAmt = Math.max(1, ...Object.values(provAmts).map(v => Number(v) || 0));
-      const vb = isTall ? wbMapCam : { x: baseMapX, y: baseMapY, w: baseMapW, h: baseMapH };
+      const vb = wbMapCam;
       const paths = thGeo.provinces.map(gp => {
         const amt = Number(provAmts[gp.th] || 0);
         let cls = '';
@@ -480,7 +522,8 @@
           const r = Math.sqrt(amt / maxAmt);
           cls = r >= 0.8 ? 'w-h4' : r >= 0.55 ? 'w-h3' : r >= 0.3 ? 'w-h2' : 'w-h1';
         }
-        return `<path class="wb-prov-path ${cls}" data-wb-prov="${esc(gp.th)}" d="${gp.d}"><title>จ.${esc(gp.th)} — ${amt > 0 ? money(amt) : '฿0.00'}</title></path>`;
+        const pCls = gp.th === pulseProvince ? 'is-pulse-prov' : '';
+        return `<path class="wb-prov-path ${cls} ${pCls}" data-wb-prov="${esc(gp.th)}" d="${gp.d}"><title>จ.${esc(gp.th)} — ${amt > 0 ? money(amt) : '฿0.00'}</title></path>`;
       }).join('');
 
       const placedLbls = [];
@@ -508,53 +551,42 @@
         const anchor = targetGp.cx >= 290 ? 'start' : 'end';
         pulseSvg = `<g>
           <circle class="wb-pulse-ring" cx="${targetGp.cx}" cy="${targetGp.cy}" r="30"></circle>
+          <circle class="wb-pulse-ring ring-2" cx="${targetGp.cx}" cy="${targetGp.cy}" r="30"></circle>
           <circle class="wb-pulse-dot" cx="${targetGp.cx}" cy="${targetGp.cy}" r="8.5"></circle>
           <text class="wb-map-label pulse-lbl" x="${lx}" y="${targetGp.cy + 6}" text-anchor="${anchor}">${esc(pulseProvince)}</text>
         </g>`;
       }
 
-      const controlsHtml = isTall ? `<div class="wb-map-controls">
+      const controlsHtml = `<div class="wb-map-controls">
           <button type="button" class="wb-map-zoom-btn" id="wb-map-zin" title="ซูมเข้า (+)">＋</button>
           <button type="button" class="wb-map-zoom-btn" id="wb-map-zout" title="ซูมออก (−)">−</button>
           <button type="button" class="wb-map-zoom-btn" id="wb-map-zreset" title="รีเซ็ตมุมมองแผนที่">⟲</button>
-        </div>` : '';
+        </div>`;
 
       const inspectTarget = wbHoveredProv || pulseProvince || (data.top_provinces?.[0]?.province || '');
       const inspectAmt = inspectTarget ? Number(provAmts[inspectTarget] || 0) : 0;
-      const hoverPillHtml = (isTall && inspectTarget)
-        ? `<div class="wb-map-hover-pill" id="wb-map-hover-pill"><span>📍 จังหวัด${esc(inspectTarget)}</span><strong>${esc(money(inspectAmt))}</strong></div>`
+      const hoverPillHtml = inspectTarget
+        ? `<div class="wb-map-hover-pill" id="wb-map-hover-pill"><span>📍 จ.${esc(inspectTarget)}</span><strong>${esc(money(inspectAmt))}</strong></div>`
         : '';
 
       return `${controlsHtml}<svg class="wb-map-svg" id="wb-live-svg" viewBox="${vb.x.toFixed(1)} ${vb.y.toFixed(1)} ${vb.w.toFixed(1)} ${vb.h.toFixed(1)}" aria-hidden="true"><g>${paths}</g>${topPins}${pulseSvg}</svg>${hoverPillHtml}`;
     };
 
     const buildMapFooterHtml = (activeCnt) => `<div class="wb-map-footer">
-      <span>ร่วมบริจาคแล้ว <strong>${num(activeCnt)}</strong> จาก 77 จังหวัด</span>
+      <span>ร่วมบริจาคแล้ว <strong>${num(activeCnt)} / 77</strong> จังหวัด</span>
       <span class="wb-legend-scale">น้อย <i class="wb-swatch s0"></i><i class="wb-swatch s1"></i><i class="wb-swatch s2"></i><i class="wb-swatch s3"></i><i class="wb-swatch s4"></i> มาก</span>
     </div>`;
-
-    const getActiveHit = (provName) => {
-      const h = activeProvHits.get(provName);
-      if(!h) return null;
-      if(Date.now() > h.expiresAt){
-        activeProvHits.delete(provName);
-        return null;
-      }
-      return h;
-    };
 
     const buildCompactRankingHtml = (data, limit = 5) => {
       const tp = (data.top_provinces || []).slice(0, limit);
       if(!tp.length) return '<div class="muted mini">ยังไม่มีข้อมูลจังหวัดในช่วงนี้</div>';
       return tp.map((p, i) => {
         const mCls = i === 0 ? 'm-1' : i === 1 ? 'm-2' : i === 2 ? 'm-3' : '';
-        const hit = getActiveHit(p.province);
-        return `<div class="wb-top-prov-row ${hit ? 'is-hit' : ''}" data-wb-prov-card="${esc(p.province)}">
+        return `<div class="wb-top-prov-row">
           <div class="wb-top-prov-left">
             <span class="wb-prov-medal ${mCls}">#${i + 1}</span>
             <span class="wb-prov-name">จ.${esc(p.province)}</span>
-            <span class="wb-prov-donors">${num(p.donor_count)} ท่าน</span>
-            ${hit && hit.deltaSatang > 0 ? `<span class="wb-delta-pill">+${esc(money(hit.deltaSatang))}</span>` : ''}
+            <span class="wb-prov-donors">(${num(p.donor_count)} ท่าน)</span>
           </div>
           <strong data-wb-prov-amt="${esc(p.province)}">${esc(money(p.amount_satang))}</strong>
         </div>`;
@@ -568,24 +600,13 @@
       const cardsHtml = tp.length ? `<div class="${isSoloScreen ? 'wb-solo-prov-grid' : 'wb-top-prov-list'}">${tp.map((p, i) => {
         const mCls = i === 0 ? 'm-1' : i === 1 ? 'm-2' : i === 2 ? 'm-3' : '';
         const pct = Math.min(100, Math.max(2, Math.round(((Number(p.amount_satang) || 0) / maxP) * 100)));
-        const hit = getActiveHit(p.province);
-        const clsList = [
-          'wb-solo-prov-card',
-          i === 0 ? 'podium-1' : '',
-          hit ? 'is-hit' : '',
-          hit && hit.rankImprovedTo ? 'is-rank-up' : ''
-        ].filter(Boolean).join(' ');
-        return `<div class="${clsList}" data-wb-prov-card="${esc(p.province)}">
+        return `<div class="wb-solo-prov-card ${i === 0 ? 'podium-1' : ''}">
           <div class="wb-solo-prov-top">
             <div class="wb-solo-prov-name">
               <span class="wb-prov-medal ${mCls}">#${i + 1}</span>
               <span>จ.${esc(p.province)}</span>
-              ${hit && hit.rankImprovedTo ? `<span class="wb-rankup-pill">ขึ้นอันดับ #${hit.rankImprovedTo}</span>` : ''}
             </div>
-            <div class="wb-solo-prov-right">
-              ${hit && hit.deltaSatang > 0 ? `<span class="wb-delta-pill">+${esc(money(hit.deltaSatang))}</span>` : ''}
-              <span class="wb-solo-prov-amt" data-wb-prov-amt="${esc(p.province)}">${esc(money(p.amount_satang))}</span>
-            </div>
+            <span class="wb-solo-prov-amt" data-wb-prov-amt="${esc(p.province)}">${esc(money(p.amount_satang))}</span>
           </div>
           <div class="progress-line wb-prov-bar"><div class="w-pct-${pct}"></div></div>
           <div class="wb-solo-prov-meta">
@@ -601,7 +622,7 @@
             <h2 class="wb-ranking-solo-title">🏆 อันดับจังหวัดที่ร่วมบริจาคสูงสุด</h2>
             <div class="wb-ranking-solo-sub">${esc(sel.name)} · ${wbScope === 'today' ? `ยอดประจำวันที่ ${esc(data.today_date)}` : 'ยอดสะสมที่ยืนยันแล้ว'}</div>
           </div>
-          ${!wbWidgets.hero ? `<div class="wb-ranking-solo-total" id="wb-solo-total-box"><span>ยอดบริจาครวม</span><strong id="wb-solo-total-amount">${esc(money(displayedSatang))}</strong></div>` : ''}
+          ${!wbWidgets.hero ? `<div class="wb-ranking-solo-total"><span>ยอดบริจาครวม</span><strong id="wb-solo-total-amount">${esc(money(data.confirmed_satang || 0))}</strong></div>` : ''}
         </div>
         ${cardsHtml}
       </section>`;
@@ -630,11 +651,11 @@
         campSelectEl.innerHTML = opts.join('');
       }
 
-      if(!dynGridEl) return;
+      if(!dynGridEl || isMapDragging) return;
+      const prevFeedScroll = $('#wb-feed-scroll-box')?.scrollTop || 0;
 
       const sel = data.selected_campaign || { name: 'รวมทุกโครงการระดมทุน', goal_satang: 0 };
       const hasHeroCard = wbWidgets.hero || wbWidgets.goal || wbWidgets.kpis;
-      // Split map & ranking into separate side-by-side cards if neither hero nor feed is shown!
       const splitGeoCards = (!hasHeroCard && !wbWidgets.feed && wbWidgets.map && wbWidgets.ranking);
 
       const panels = [];
@@ -649,25 +670,26 @@
             const rawPct = data.goal_pct ?? Math.round((confirmed / goal) * 1000) / 10;
             const clampPct = Math.min(100, Math.max(0, Math.round(confirmed / goal * 100)));
             const reached = confirmed >= goal;
+            const initBarPct = isInitial ? 0 : clampPct;
             goalHtml = `<div class="wb-goal-section">
               <div class="wb-goal-top">
                 <div class="wb-goal-pct">${num(rawPct)}% <small>ของเป้าหมายโครงการ</small></div>
                 <div class="wb-goal-target">เป้าหมาย ${esc(money(goal))}</div>
               </div>
-              <div class="progress-line wb-mega-bar"><div class="w-pct-${clampPct}"></div></div>
+              <div class="progress-line wb-mega-bar"><div class="w-pct-${initBarPct}" data-wb-bar-pct="${clampPct}"></div></div>
               <div class="wb-goal-foot">
-                <span>${reached ? 'อัลฮัมดุลิลลาฮ์ บรรลุเป้าหมายโครงการแล้ว' : `ยังขาดอีก ${money(data.remaining_satang || 0)} จะครบเป้าหมาย`}</span>
-                ${reached ? '<span class="wb-goal-badge">🎉 ทะลุเป้าหมาย 100%!</span>' : `<span>ยืนยันแล้ว ${num(data.confirmed_count || 0)} รายการ</span>`}
+                <span>${reached ? 'บรรลุเป้าหมายโครงการแล้ว' : `อีก ${money(data.remaining_satang || 0)} ครบเป้าหมาย`}</span>
+                ${reached ? '<span class="wb-goal-badge">🎉 ครบ 100%!</span>' : `<span>ยืนยันแล้ว ${num(data.confirmed_count || 0)} รายการ</span>`}
               </div>
             </div>`;
           } else {
             goalHtml = `<div class="wb-goal-section">
               <div class="wb-goal-top">
                 <div class="wb-goal-pct">${num(data.confirmed_count || 0)} <small>รายการร่วมบริจาคที่ยืนยันแล้ว</small></div>
-                <div class="wb-goal-target">โครงการเปิดรับบริจาคไม่จำกัดเป้าหมาย</div>
+                <div class="wb-goal-target">เปิดรับบริจาคไม่จำกัดเป้าหมาย</div>
               </div>
               <div class="progress-line wb-mega-bar"><div class="w-pct-100"></div></div>
-              <div class="wb-goal-foot"><span>ผู้ร่วมบุญสะสม ${num(data.unique_donors || 0)} ท่าน</span><span>เฉลี่ย ${money(data.avg_satang || 0)} ต่อรายการ</span></div>
+              <div class="wb-goal-foot"><span>ผู้ร่วมบุญ ${num(data.unique_donors || 0)} ท่าน</span><span>เฉลี่ย ${money(data.avg_satang || 0)} ต่อรายการ</span></div>
             </div>`;
           }
         }
@@ -675,8 +697,8 @@
         const kpiHtml = wbWidgets.kpis ? `<div class="wb-kpi-grid">
           <div class="wb-kpi-box">
             <div class="wb-kpi-label">ยอดยืนยันวันนี้ (${esc(data.today_date)})</div>
-            <div class="wb-kpi-val gold">${esc(money(data.today_confirmed_satang || 0))}</div>
-            <div class="wb-kpi-sub">${num(data.today_confirmed_count || 0)} รายการในวันนี้</div>
+            <div class="wb-kpi-val gold" id="wb-kpi-today-amount">${esc(money(data.today_confirmed_satang || 0))}</div>
+            <div class="wb-kpi-sub">${num(data.today_confirmed_count || 0)} รายการวันนี้</div>
           </div>
           <div class="wb-kpi-box">
             <div class="wb-kpi-label">ผู้มีจิตศรัทธาร่วมบริจาค</div>
@@ -686,12 +708,12 @@
           <div class="wb-kpi-box">
             <div class="wb-kpi-label">ค่าเฉลี่ยต่อรายการ</div>
             <div class="wb-kpi-val">${esc(money(data.avg_satang || 0))}</div>
-            <div class="wb-kpi-sub">คำนวณจากยอดที่ยืนยันแล้ว</div>
+            <div class="wb-kpi-sub">จากยอดที่ยืนยันแล้ว</div>
           </div>
           <div class="wb-kpi-box">
-            <div class="wb-kpi-label">คิวรอการเงินตรวจสอบ</div>
-            <div class="wb-kpi-val">${num(data.pending_count || 0)} รายการ</div>
-            <div class="wb-kpi-sub">มูลค่ารอตรวจ ${esc(money(data.pending_satang || 0))}</div>
+            <div class="wb-kpi-label">พื้นที่ร่วมบริจาคทั่วไทย</div>
+            <div class="wb-kpi-val">${num(Object.keys(data.province_amounts || {}).length)} จังหวัด</div>
+            <div class="wb-kpi-sub">จาก 77 จังหวัดทั่วประเทศ</div>
           </div>
         </div>` : '';
 
@@ -699,11 +721,11 @@
           <div>
             <div class="wb-camp-tag">${wbScope === 'today' ? `LIVE TODAY · ประจำวันที่ ${esc(data.today_date)}` : 'CAMPAIGN LIVE FUNDRAISING'}</div>
             <h2 class="wb-camp-name">${esc(sel.name)}</h2>
-            ${wbWidgets.hero ? `<div class="wb-hero-amount-wrap">
-              <div class="wb-hero-caption">${wbScope === 'today' ? 'ยอดบริจาคที่ยืนยันแล้วเฉพาะวันนี้' : 'ยอดบริจาคสะสมที่ยืนยันแล้ว'}</div>
-              <div class="wb-hero-amount" id="wb-hero-amount">${esc(money(displayedSatang))}</div>
-            </div>` : ''}
           </div>
+          ${wbWidgets.hero ? `<div class="wb-hero-amount-wrap">
+            <div class="wb-hero-caption">${wbScope === 'today' ? 'ยอดบริจาคที่ยืนยันแล้วเฉพาะวันนี้' : 'ยอดบริจาคสะสมที่ยืนยันแล้ว'}</div>
+            <div class="wb-hero-amount" id="wb-hero-amount">${esc(money(displayedSatang))}</div>
+          </div>` : ''}
           ${goalHtml}
           ${kpiHtml}
         </section>`);
@@ -711,12 +733,12 @@
 
       // 2. Map & Province Leaderboard Panels
       const activeProvCnt = Object.keys(data.province_amounts || {}).length;
-      const pulseNote = pulseProvince ? `ล่าสุด: จ.${pulseProvince} · รวม ${num(activeProvCnt)} จังหวัด` : `ร่วมบุญแล้ว ${num(activeProvCnt)} จังหวัด`;
+      const pulseNote = pulseProvince ? `ล่าสุด: จ.${pulseProvince}` : `รวม ${num(activeProvCnt)} จังหวัด`;
 
       if(splitGeoCards){
         panels.push(`<section class="wb-card wb-map-card">
           <div class="wb-card-head"><h3>🗺️ แผนที่ผู้ร่วมบุญทั่วไทย (77 จังหวัด)</h3><small>${esc(pulseNote)}</small></div>
-          <div class="wb-map-box wb-map-tall" id="wb-tall-map-box">${buildMapSvgMarkup(data, true)}</div>
+          <div class="wb-map-box wb-map-tall" id="wb-interactive-map-box">${buildMapSvgMarkup(data, true)}</div>
           ${buildMapFooterHtml(activeProvCnt)}
         </section>`);
         panels.push(buildExpandedRankingCard(data, false));
@@ -724,17 +746,18 @@
         panels.push(`<section class="wb-card wb-map-card">
           <div>
             <div class="wb-card-head"><h3>🗺️ พื้นที่ผู้ร่วมบุญทั่วไทย</h3><small>${esc(pulseNote)}</small></div>
-            <div class="wb-map-box">${buildMapSvgMarkup(data, false)}</div>
+            <div class="wb-map-box" id="wb-interactive-map-box">${buildMapSvgMarkup(data, false)}</div>
+            ${buildMapFooterHtml(activeProvCnt)}
           </div>
           <div>
-            <div class="wb-card-head"><h3>🏆 อันดับจังหวัดสูงสุด</h3></div>
+            <div class="wb-card-head"><h3>🏆 อันดับจังหวัดสูงสุด (Top 5)</h3></div>
             <div class="wb-top-prov-list">${buildCompactRankingHtml(data, 5)}</div>
           </div>
         </section>`);
       } else if(wbWidgets.map){
         panels.push(`<section class="wb-card wb-map-card">
           <div class="wb-card-head"><h3>🗺️ แผนที่ผู้ร่วมบุญทั่วไทย (77 จังหวัด)</h3><small>${esc(pulseNote)}</small></div>
-          <div class="wb-map-box wb-map-tall" id="wb-tall-map-box">${buildMapSvgMarkup(data, true)}</div>
+          <div class="wb-map-box wb-map-tall" id="wb-interactive-map-box">${buildMapSvgMarkup(data, true)}</div>
           ${buildMapFooterHtml(activeProvCnt)}
         </section>`);
       } else if(wbWidgets.ranking){
@@ -758,7 +781,7 @@
                 ${item.province ? `<span class="wb-feed-prov">จ.${esc(item.province)}</span>` : ''}
                 ${item.distribution_label ? `<span class="wb-feed-dist">${esc(item.distribution_label)}</span>` : ''}
               </div>
-              <div class="wb-feed-sub">${esc(item.campaign_name)}${!strictPrivacy && item.phone_masked ? ` · <span class="wb-phone-inline">${esc(item.phone_masked)}</span>` : ''}</div>
+              <div class="wb-feed-sub">${esc(item.campaign_name)}${!strictPrivacy && item.phone_masked ? ` · ${esc(item.phone_masked)}` : ''}</div>
             </div>
             <div class="wb-feed-right">
               <strong class="wb-feed-amt">+${esc(money(item.amount_satang))}</strong>
@@ -770,20 +793,33 @@
         panels.push(`<section class="wb-card">
           <div class="wb-card-head">
             <h3>♥ รายการร่วมบริจาคล่าสุด${isSoloFeed ? ` · ${esc(sel.name)}` : ''}</h3>
-            <small>อัปเดตล่าสุด ${esc(data.server_time || '')} น.</small>
+            <small>อัปเดต ${esc(data.server_time || '')} น.</small>
           </div>
-          <div class="wb-feed-list ${isSoloFeed ? 'wb-feed-solo' : ''}">${feedHtml}</div>
+          <div class="wb-feed-list ${isSoloFeed ? 'wb-feed-solo' : ''}" id="wb-feed-scroll-box">${feedHtml}</div>
         </section>`);
       }
 
       const colCount = Math.min(3, Math.max(1, panels.length));
-      dynGridEl.className = `wb-grid cols-${colCount}`;
+      dynGridEl.className = `wb-grid cols-${colCount}${isInitial ? ' wb-enter' : ''}`;
       dynGridEl.innerHTML = panels.join('');
+      if(isInitial){
+        requestAnimationFrame(() => {
+          dynGridEl.querySelectorAll('[data-wb-bar-pct]').forEach(barEl => {
+            barEl.className = `w-pct-${barEl.dataset.wbBarPct}`;
+          });
+        });
+        setTimeout(() => dynGridEl.classList.remove('wb-enter'), 1050);
+      }
 
-      // Wire interactive zoom/pan/hover on tall map panel
-      const tallBox = $('#wb-tall-map-box');
+      const newFeedBox = $('#wb-feed-scroll-box');
+      if(newFeedBox && prevFeedScroll > 0 && !isInitial){
+        newFeedBox.scrollTop = prevFeedScroll;
+      }
+
+      // Wire interactive zoom/pan/hover on map panel
+      const mapBox = $('#wb-interactive-map-box');
       const liveSvg = $('#wb-live-svg');
-      if(tallBox && liveSvg){
+      if(mapBox && liveSvg){
         const applyWbCam = () => {
           wbMapCam.w = Math.max(baseMapW / 8, Math.min(baseMapW, wbMapCam.w));
           wbMapCam.h = wbMapCam.w * (baseMapH / baseMapW);
@@ -806,7 +842,7 @@
           wbMapCam = { x: baseMapX, y: baseMapY, w: baseMapW, h: baseMapH };
           applyWbCam();
         });
-        tallBox.addEventListener('wheel', e => {
+        mapBox.addEventListener('wheel', e => {
           e.preventDefault();
           const rect = liveSvg.getBoundingClientRect();
           const px = (e.clientX - rect.left) / Math.max(1, rect.width);
@@ -815,17 +851,18 @@
         }, { passive: false });
 
         let drag = null;
-        tallBox.addEventListener('pointerdown', e => {
+        mapBox.addEventListener('pointerdown', e => {
           if(e.target.closest('.wb-map-controls') || e.button !== 0) return;
           drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, cx: wbMapCam.x, cy: wbMapCam.y, cap: false };
         });
-        tallBox.addEventListener('pointermove', e => {
+        mapBox.addEventListener('pointermove', e => {
           if(!drag || e.pointerId !== drag.id) return;
           const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
           if(!drag.cap && (Math.abs(dx) > 4 || Math.abs(dy) > 4)){
             drag.cap = true;
-            tallBox.classList.add('dragging');
-            try{ tallBox.setPointerCapture(e.pointerId); }catch(_){}
+            isMapDragging = true;
+            mapBox.classList.add('dragging');
+            try{ mapBox.setPointerCapture(e.pointerId); }catch(_){}
           }
           if(!drag.cap) return;
           const rect = liveSvg.getBoundingClientRect();
@@ -834,38 +871,38 @@
           applyWbCam();
         });
         const stopDrag = e => {
-          if(drag?.cap){ try{ tallBox.releasePointerCapture(e.pointerId); }catch(_){} }
+          if(drag?.cap){ try{ mapBox.releasePointerCapture(e.pointerId); }catch(_){} }
           drag = null;
-          tallBox.classList.remove('dragging');
+          isMapDragging = false;
+          mapBox.classList.remove('dragging');
         };
-        tallBox.addEventListener('pointerup', stopDrag);
-        tallBox.addEventListener('pointercancel', stopDrag);
+        mapBox.addEventListener('pointerup', stopDrag);
+        mapBox.addEventListener('pointercancel', stopDrag);
 
         const hoverPill = $('#wb-map-hover-pill');
-        tallBox.querySelectorAll('[data-wb-prov]').forEach(pEl => {
-          pEl.addEventListener('mouseenter', () => {
+        mapBox.querySelectorAll('[data-wb-prov]').forEach(pEl => {
+          const updateInspect = () => {
             wbHoveredProv = pEl.dataset.wbProv;
             if(hoverPill){
               const amt = Number((data.province_amounts || {})[wbHoveredProv] || 0);
-              hoverPill.innerHTML = `<span>📍 จังหวัด${esc(wbHoveredProv)}</span><strong>${esc(money(amt))}</strong>`;
+              hoverPill.innerHTML = `<span>📍 จ.${esc(wbHoveredProv)}</span><strong>${esc(money(amt))}</strong>`;
             }
-          });
+          };
+          pEl.addEventListener('mouseenter', updateInspect);
+          pEl.addEventListener('click', updateInspect);
         });
       }
 
       if(isInitial){
-        displayedSatang = Number(data.confirmed_satang || 0);
-        const heroAmtEl = $('#wb-hero-amount');
-        const soloAmtEl = $('#wb-solo-total-amount');
-        if(heroAmtEl) heroAmtEl.textContent = money(displayedSatang);
-        if(soloAmtEl) soloAmtEl.textContent = money(displayedSatang);
-      } else {
-        animateCounterTo(Number(data.confirmed_satang || 0), pendingProvRolls);
-        pendingProvRolls = [];
+        const tot = Number(data.confirmed_satang || 0);
+        const heroEl = $('#wb-hero-amount');
+        if(heroEl) rollMoneyElement(heroEl, 0, tot, { duration: 1050, trackHero: true });
+        else displayedSatang = tot;
+        const soloTotalEl = $('#wb-solo-total-amount');
+        if(soloTotalEl) rollMoneyElement(soloTotalEl, 0, tot, { duration: 1050 });
       }
     };
 
-    let pendingProvRolls = [];
     renderWallboardData(initialData, true);
 
     // Poll every 5 seconds when visible
@@ -874,59 +911,35 @@
       if(pollBusy || document.hidden) return;
       pollBusy = true;
       try{
+        const prevTot = Number(currentData.confirmed_satang || 0);
         const next = await api('wallboard', { campaign_id: wbSelectedCampaign, scope: wbScope });
         if(!shellEl.isConnected) return;
         if(resetSeen){
           seenIds = new Set((next.recent_feed || []).map(x => x.id));
           highlightedIds.clear();
-          activeProvHits.clear();
-          prevProvAmounts = { ...(next.province_amounts || {}) };
-          prevProvRanks = {};
-          (next.top_provinces || []).forEach((p, idx) => { prevProvRanks[p.province] = idx + 1; });
           pulseProvince = (next.recent_feed || []).find(x => x.province)?.province || (next.top_provinces?.[0]?.province || '');
           renderWallboardData(next, true);
         } else {
           const freshItems = (next.recent_feed || []).filter(x => x.id && !seenIds.has(x.id));
-          const nextProvAmts = next.province_amounts || {};
-          const nextRanks = {};
-          (next.top_provinces || []).forEach((p, idx) => { nextRanks[p.province] = idx + 1; });
-
-          const rolls = [];
-          let fxTargetProv = '';
-          Object.entries(nextProvAmts).forEach(([prov, newAmtRaw]) => {
-            const newAmt = Number(newAmtRaw) || 0;
-            const oldAmt = Number(prevProvAmounts[prov] || 0);
-            if(newAmt > oldAmt){
-              const oldRank = prevProvRanks[prov] || 999;
-              const newRank = nextRanks[prov] || 999;
-              activeProvHits.set(prov, {
-                deltaSatang: newAmt - oldAmt,
-                rankImprovedTo: (newRank < oldRank && newRank <= 10) ? newRank : 0,
-                expiresAt: Date.now() + 8500
-              });
-              rolls.push({ province: prov, fromSatang: oldAmt, toSatang: newAmt });
-              if(!fxTargetProv) fxTargetProv = prov;
-            }
-          });
-          prevProvAmounts = { ...nextProvAmts };
-          prevProvRanks = nextRanks;
-
+          let freshSum = 0;
+          let newest = null;
           if(freshItems.length > 0){
             freshItems.forEach(x => {
               seenIds.add(x.id);
               highlightedIds.add(x.id);
+              freshSum += Number(x.amount_satang || 0);
             });
-            const newest = freshItems[0];
-            if(newest.province){
-              pulseProvince = newest.province;
-              fxTargetProv = newest.province;
-            }
+            newest = freshItems[0];
+            if(newest.province) pulseProvince = newest.province;
             if(soundOn) playBroadcastChime();
             showCelebration(newest);
           }
-
-          pendingProvRolls = rolls;
           renderWallboardData(next, false);
+          const nextTot = Number(next.confirmed_satang || 0);
+          const delta = nextTot > prevTot ? (nextTot - prevTot) : freshSum;
+          if(delta > 0){
+            triggerMoneyInAnimation(delta, newest?.province || pulseProvince);
+          }
         }
       }catch(_){}
       finally{ pollBusy = false; }
@@ -936,7 +949,7 @@
     const onVisChange = () => { if(!document.hidden) pollNow(false); };
     document.addEventListener('visibilitychange', onVisChange);
 
-    // Auto-Rotate Playlist Engine
+    // Auto-Rotate Playlist Engine & Custom Widget Popover Wiring
     let playlistIdx = 0;
     let slideStartedAt = performance.now();
     const autoplayBtn = $('#wb-autoplay-btn');
@@ -945,20 +958,33 @@
 
     const getEnabledPlaylistSteps = () => wbPlaylist.steps.filter(s => s.enabled && scenePresets[s.key]);
 
+    const switchSceneAnimated = (presetKey, animateFade = true) => {
+      const p = scenePresets[presetKey];
+      if(!p || isSceneTransitioning) return;
+      if(!animateFade){
+        wbWidgets = { ...wbWidgets, ...p };
+        saveWidgets();
+        renderWallboardData(currentData, true);
+        return;
+      }
+      isSceneTransitioning = true;
+      if(dynGridEl) dynGridEl.classList.add('wb-scene-out');
+      setTimeout(() => {
+        wbWidgets = { ...wbWidgets, ...p };
+        saveWidgets();
+        if(dynGridEl) dynGridEl.classList.remove('wb-scene-out');
+        renderWallboardData(currentData, true);
+        isSceneTransitioning = false;
+      }, 210);
+    };
+
     const applySlideAtIndex = (idx, animateFade = true) => {
       const activeSteps = getEnabledPlaylistSteps();
       if(!activeSteps.length) return;
       playlistIdx = ((idx % activeSteps.length) + activeSteps.length) % activeSteps.length;
       const step = activeSteps[playlistIdx];
-      wbWidgets = { ...wbWidgets, ...scenePresets[step.key] };
-      saveWidgets();
       slideStartedAt = performance.now();
-      renderWallboardData(currentData, true);
-      if(animateFade && dynGridEl){
-        dynGridEl.classList.remove('wb-slide-enter');
-        void dynGridEl.offsetWidth;
-        dynGridEl.classList.add('wb-slide-enter');
-      }
+      switchSceneAnimated(step.key, animateFade);
     };
 
     const syncAutoplayUI = (remainSec = null) => {
@@ -985,7 +1011,7 @@
     syncAutoplayUI();
 
     const playlistTimer = setInterval(() => {
-      if(!wbPlaylist.playing || document.hidden || !shellEl.isConnected) return;
+      if(!wbPlaylist.playing || document.hidden || !shellEl.isConnected || isMapDragging || isSceneTransitioning) return;
       const activeSteps = getEnabledPlaylistSteps();
       if(!activeSteps.length){
         wbPlaylist.playing = false;
@@ -1066,19 +1092,16 @@
       });
     });
 
-    // Scene Presets & Custom Widget Popover Wiring
     shellEl.querySelectorAll('[data-wb-preset]').forEach(btn => {
       btn.addEventListener('click', () => {
-        const p = scenePresets[btn.dataset.wbPreset];
-        if(!p) return;
+        const key = btn.dataset.wbPreset;
         if(wbPlaylist.playing){
           wbPlaylist.playing = false;
           savePlaylist();
           syncAutoplayUI();
         }
-        wbWidgets = { ...wbWidgets, ...p };
-        saveWidgets();
-        renderWallboardData(currentData, true);
+        if(detectActivePreset() === key) return;
+        switchSceneAnimated(key);
       });
     });
 
@@ -1164,44 +1187,21 @@
       renderWallboardData(currentData, true);
     });
 
-    const triggerDemoCelebration = () => {
+    $('#wb-test-alert-btn')?.addEventListener('click', () => {
       if(soundOn) playBroadcastChime();
-      const topP = currentData.top_provinces?.[0];
-      const sampleFeed = currentData.recent_feed?.[0];
-      const targetProv = topP?.province || sampleFeed?.province || 'ปัตตานี';
-      const demoDelta = sampleFeed?.amount_satang || 100000;
-      const sample = sampleFeed || {
+      const sample = currentData.recent_feed?.[0] || {
+        id: 'test_don',
         donor_short: 'คุณอับดุลเลาะห์ มี.',
-        province: targetProv,
+        province: currentData.top_provinces?.[0]?.province || 'ปัตตานี',
         campaign_name: currentData.selected_campaign?.name || 'โครงการระดมทุน',
-        amount_satang: demoDelta
+        amount_satang: 100000
       };
-      pulseProvince = targetProv;
-      const realTotal = Number(currentData.confirmed_satang || 0);
-      const realProvAmt = Number((currentData.province_amounts || {})[targetProv] || demoDelta);
-      activeProvHits.set(targetProv, {
-        deltaSatang: demoDelta,
-        rankImprovedTo: 0,
-        expiresAt: Date.now() + 6000
-      });
-      displayedSatang = Math.max(0, realTotal - demoDelta);
-      pendingProvRolls = [{
-        province: targetProv,
-        fromSatang: Math.max(0, realProvAmt - demoDelta),
-        toSatang: realProvAmt
-      }];
-      showCelebration({ ...sample, province: targetProv, amount_satang: demoDelta });
+      if(sample.id) highlightedIds.add(sample.id);
+      if(sample.province) pulseProvince = sample.province;
+      showCelebration(sample);
       renderWallboardData(currentData, false);
-    };
-
-    $('#wb-test-alert-btn')?.addEventListener('click', triggerDemoCelebration);
-    const onKeyShortcut = e => {
-      if(e.shiftKey && (e.key === 'T' || e.key === 't') && !['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName || '')){
-        e.preventDefault();
-        triggerDemoCelebration();
-      }
-    };
-    window.addEventListener('keydown', onKeyShortcut);
+      triggerMoneyInAnimation(sample.amount_satang || 100000, sample.province || pulseProvince);
+    });
 
     // Fullscreen + Screen Wake Lock + Idle Control Dimming
     let idleTimer = null;
@@ -1259,13 +1259,11 @@
       clearInterval(pollTimer);
       clearInterval(playlistTimer);
       if(celebrateTimer) clearTimeout(celebrateTimer);
-      if(bumpTimer) clearTimeout(bumpTimer);
       if(idleTimer) clearTimeout(idleTimer);
       if(animFrame) cancelAnimationFrame(animFrame);
       document.removeEventListener('visibilitychange', onVisChange);
       document.removeEventListener('fullscreenchange', syncFsButton);
       document.removeEventListener('click', onDocClick);
-      window.removeEventListener('keydown', onKeyShortcut);
       if(wakeLockSentinel){
         wakeLockSentinel.release().catch(() => {});
         wakeLockSentinel = null;
@@ -1279,12 +1277,19 @@
     state.options[module]=names;state.optionItems[module]=items;return names;
   }
   function pillClass(value){
-    const success=['active','confirmed','delivered','called','done','resolved','published','1'];
-    const danger=['cancelled','closed','returned','unreachable','urgent','0'];
-    const info=['shipped','progress','callback','review'];
+    const success=['active','confirmed','confirmed_call','self_pickup','delivered','called','done','resolved','published','1'];
+    const danger=['cancelled','closed','returned','unreachable','wrong_number','urgent','0'];
+    const info=['shipped','progress','callback','review','contacting'];
     return success.includes(String(value))?'green':danger.includes(String(value))?'red':info.includes(String(value))?'blue':'yellow';
   }
   function humanValue(column,value,field,row=null,module=null,canWrite=false){
+    if(module==='donations' && column==='contact_phone'){
+      const con=row?.contact_id?(state.optionItems?.contacts?.[row.contact_id]||null):null;
+      const phone=con?.phone||'';
+      const name=con?.name||state.options.contacts?.[row?.contact_id]||'—';
+      const phoneHtml=phone?`<a href="tel:${esc(phone)}" title="คลิกเพื่อโทร">${esc(phone)}</a>`:'<span class="cell-muted">ไม่ระบุเบอร์</span>';
+      return `<div class="cell-stack"><div class="cell-stack-main">${phoneHtml}</div><div class="cell-stack-sub" title="${esc(name)}">${esc(name)}</div></div>`;
+    }
     if(module==='tasks' && column==='contact_phone'){
       const phone=row?.contact_phone || (row?.contact_id?(state.optionItems?.contacts?.[row.contact_id]?.phone||''):'');
       return phone?`<a class="cc-tel-link" href="tel:${esc(phone)}" title="คลิกเพื่อโทรออก">📞 ${esc(phone)}</a>`:'<span class="cell-muted">—</span>';
@@ -1297,9 +1302,11 @@
       else if(row.contact_address)badges.push(`<span class="cc-tag ok">📍 มีที่อยู่แล้ว</span>`);
 
       if(row.missing_hadeeya)badges.push(`<span class="cc-tag warn">🎁 รอถามข้อมูลฮาดียะห์</span>`);
-      else if(row.hadeeya_status==='receive' && row.hadeeya_name){
+      else if(['receive','confirmed'].includes(row.hadeeya_status) && row.hadeeya_name){
         badges.push(`<span class="cc-tag gift">🎁 ${esc(row.hadeeya_name)}${Number(row.hadeeya_qty||1)>1?` x${num(row.hadeeya_qty)}`:''}</span>`);
-      } else if(row.hadeeya_status==='none' && row.resolved_donation_id){
+      } else if(row.hadeeya_status==='self_pickup' && row.resolved_donation_id){
+        badges.push(`<span class="cc-tag ok">🏪 มารับของเอง</span>`);
+      } else if(['none','no_hadeeya'].includes(row.hadeeya_status) && row.resolved_donation_id){
         badges.push(`<span class="cc-tag muted">ไม่รับฮาดียะห์</span>`);
       }
 
@@ -1307,11 +1314,15 @@
       else if(row.shipment_status==='shipped')badges.push(`<span class="cc-tag ok">🚚 จัดส่งแล้ว</span>`);
       else if(row.shipment_status==='delivered')badges.push(`<span class="cc-tag ok">✓ รับสำเร็จ</span>`);
 
-      if(row.donation_barcode){
-        badges.push(`<span class="cc-tag muted">${esc(row.donation_barcode)} · ${money(row.donation_amount_satang||0)}</span>`);
+      if(row.donation_amount_satang){
+        badges.push(`<span class="cc-tag muted">${row.donation_barcode?`${esc(row.donation_barcode)} · `:''}${money(row.donation_amount_satang||0)}</span>`);
       }
       const titleStr=String(value||'—');
       return `<div class="cc-row-title">${esc(titleStr.length>65?titleStr.slice(0,65)+'…':titleStr)}</div>${badges.length?`<div class="cc-row-badges">${badges.join('')}</div>`:''}`;
+    }
+    if(column==='contact_phone'){
+      const phone=row?.contact_id?(state.optionItems?.contacts?.[row.contact_id]?.phone||''):'';
+      return phone?`<a href="tel:${esc(phone)}" title="คลิกเพื่อโทร">${esc(phone)}</a>`:'<span class="cell-muted">—</span>';
     }
     if(value===null||value===undefined||value==='')return '<span class="cell-muted">—</span>';
     if(['proof_file_id','cover_file_id'].includes(column))return `<a class="btn small" href="?api=file&id=${encodeURIComponent(value)}" target="_blank" rel="noopener">⇩ ดาวน์โหลดไฟล์</a>`;
@@ -1340,7 +1351,21 @@
       const url=tpl&&tpl.includes('{tracking}')?tpl.replace('{tracking}',encodeURIComponent(value)):`https://www.google.com/search?q=${encodeURIComponent(value)}`;
       return `<strong>${esc(value)}</strong> <a class="pill green" style="margin-left:5px;text-decoration:none" href="${esc(url)}" target="_blank" rel="noopener" title="คลิกเพื่อเช็กสถานะพัสดุ">↗ เช็กพัสดุ</a>`;
     }
+    if(module==='donations' && column==='amount_satang'){
+      const dStr=dateDisplay(row?.donated_at||row?.created_at);
+      return `<div class="cell-stack"><div class="cell-stack-main">${money(value)}</div><div class="cell-stack-sub">${esc(dStr)}</div></div>`;
+    }
     if(field?.type==='money')return `<strong>${money(value)}</strong>`;
+    if(module==='donations' && column==='campaign_id'){
+      const cName=state.options.campaigns?.[value]||String(value).slice(0,23);
+      return `<span class="cell-trunc" title="${esc(cName)}">${esc(cName)}</span>`;
+    }
+    if(module==='donations' && column==='hadeeya_id'){
+      const hName=state.options.hadeeya?.[value]||String(value).slice(0,23);
+      const qty=Number(row?.hadeeya_qty||0);
+      const label=qty>1?`${hName} (×${qty})`:hName;
+      return `<span class="cell-trunc narrow" title="${esc(label)}">${esc(label)}</span>`;
+    }
     if(field?.type==='relation')return esc(state.options[field.module]?.[value]||String(value).slice(0,23));
     if(field?.type==='select'){
       let label=field.options?.[String(value)]||String(value);
@@ -1350,7 +1375,7 @@
         const icon=iconMap[String(value)]||'•';
         return `<span class="pill ${cls}" style="font-size:11.5px;padding:5px 11px;gap:5px;font-weight:800;display:inline-flex;align-items:center">${icon} ${esc(label)}</span>`;
       }
-      if(canWrite && row && module && ['status','active','priority'].includes(column)){
+      if(canWrite && row && module && ['status','active','priority','hadeeya_status'].includes(column)){
         return `<select class="status-pill-select ${cls}" data-quick-module="${esc(module)}" data-quick-id="${esc(row.id)}" data-quick-field="${esc(column)}" title="คลิกเพื่อเปลี่ยนสถานะทันที">${Object.entries(field.options).map(([k,v])=>`<option value="${esc(k)}" ${String(value)===k?'selected':''}>${esc(v)}</option>`).join('')}</select>`;
       }
       return `<span class="pill ${cls}">${esc(label)}</span>`;
@@ -1363,12 +1388,20 @@
       const callBtn=['open','no_answer','callback'].includes(row.status)?`<button class="btn small quick-act-btn" data-qact-id="${esc(row.id)}" data-qact-val="called" title="เปลี่ยนเป็นโทรแล้วทันที">📞 โทรแล้ว</button>`:'';
       return `${callBtn}<button class="btn small quick-act-btn" data-qact-id="${esc(row.id)}" data-qact-val="done" title="ทำเครื่องหมายว่าเสร็จสิ้นทันที">✓ เสร็จสิ้น</button>`;
     }
-    if(m==='donations' && row.status==='pending')return `<button class="btn small quick-act-btn" data-qact-id="${esc(row.id)}" data-qact-val="confirmed" title="ยืนยันยอดบริจาคทันที">✓ ยืนยันยอด</button>`;
     if(m==='feedback' && row.status!=='resolved')return `<button class="btn small quick-act-btn" data-qact-id="${esc(row.id)}" data-qact-val="resolved" title="เปลี่ยนเป็นแก้ไขแล้วทันที">✓ แก้ไขแล้ว</button>`;
     if(m==='announcements' && row.status==='draft')return `<button class="btn small quick-act-btn" data-qact-id="${esc(row.id)}" data-qact-val="published" title="เผยแพร่ประกาศทันที">✦ เผยแพร่</button>`;
     return '';
   }
-  function rowActionButtons(m,row,canWrite){
+  const canDeleteModule=m=>{
+    const role=state.user?.role;
+    if(!role||state.modules[m]?.readonly)return false;
+    if(role==='admin')return true;
+    if(role==='manager')return roleAllows(m,true);
+    if(role==='live'&&['contacts','donations'].includes(m))return true;
+    return false;
+  };
+  function rowActionButtons(m,row,canWrite,allowDelete=false){
+    const delBtn=allowDelete?`<button type="button" class="btn small danger" data-delete="${esc(row.id)}" data-ver="${esc(row.version??1)}" title="ลบรายการนี้">ลบ</button>`:'';
     if(m==='shipments'){
       const st=row.status||'preparing';
       let acts='';
@@ -1390,13 +1423,13 @@
       if(canWrite && !['delivered','returned','cancelled'].includes(st)){
         acts+=`<button class="btn small ghost" data-edit="${esc(row.id)}" title="แก้ไขข้อมูล">แก้ไข</button>`;
       }
-      return acts;
+      return acts+delBtn;
     }
     if(m==='tasks'){
       const mainBtn=canWrite?`<button type="button" class="btn small primary" data-cc-open="${esc(row.id)}" title="เปิดหน้าต่างโทรสอบถาม แก้ไขที่อยู่/ฮาดียะห์ และบันทึกผลการโทร">📞 ${row.status==='done'?'ดู/แก้ไขข้อมูล':'โทร & แก้ไขข้อมูล'}</button>`:'';
-      return `${mainBtn}<button class="btn small" data-view="${esc(row.id)}">ดูข้อมูล</button>${canWrite?`<button class="btn small ghost" data-edit="${esc(row.id)}">แก้ไขงาน</button>`:''}`;
+      return `${mainBtn}<button class="btn small" data-view="${esc(row.id)}">ดูข้อมูล</button>${canWrite?`<button class="btn small ghost" data-edit="${esc(row.id)}">แก้ไขงาน</button>`:''}${delBtn}`;
     }
-    return `${quickActionBtn(m,row,canWrite)}<button class="btn small" data-view="${esc(row.id)}">${m==='contacts'?'♙ ดูโปรไฟล์ 360°':'ดูข้อมูล'}</button>${canWrite?`<button class="btn small ghost" data-edit="${esc(row.id)}">แก้ไข</button>`:''}`;
+    return `${quickActionBtn(m,row,canWrite)}<button class="btn small" data-view="${esc(row.id)}">${m==='contacts'?'♙ ดูโปรไฟล์ 360°':(m==='donations'?'ดู':'ดูข้อมูล')}</button>${canWrite?`<button class="btn small ghost" data-edit="${esc(row.id)}">แก้ไข</button>`:''}${delBtn}`;
   }
   async function updateQuickStatus(module,id,field,value,el=null){
     if(el)el.disabled=true;
@@ -1413,18 +1446,20 @@
   async function recordsPage(){
     const m=state.module,schema=state.modules[m];
     const showDateFilter=['donations','shipments','inventory_moves','tasks','feedback'].includes(m);
+    const statusFilterKey=schema.fields.status?'status':(schema.fields.hadeeya_status?'hadeeya_status':'');
     const r=await api('module',{
       module:m,q:state.q,page:state.page,limit:20,
-      ...(state.status?{status:state.status}:{}),
+      ...(state.status&&statusFilterKey?{[statusFilterKey]:state.status}:{}),
       ...(m==='tasks'&&state.taskQueue?{queue:state.taskQueue}:{}),
       ...(showDateFilter&&state.dateFrom?{date_from:state.dateFrom}:{}),
       ...(showDateFilter&&state.dateTo?{date_to:state.dateTo}:{})
     });
     state.table=r;
-    for(const f of Object.values(schema.fields))if(f.type==='relation'&&roleAllows(f.module))await optionNames(f.module).catch(()=>({}));
+    for(const f of Object.values(schema.fields))if(f.type==='relation'&&(roleAllows(f.module)||f.module==='contacts'||f.module==='hadeeya'))await optionNames(f.module).catch(()=>({}));
     const canWrite=roleAllows(m,true)&&!schema.readonly;
+    const allowDelete=canDeleteModule(m);
     const actions=canWrite?btn('＋ เพิ่มข้อมูล','new'):'';
-    let filter='';if(schema.fields.status?.options)filter=`<select class="filter-select" id="status-filter" aria-label="กรองสถานะ"><option value="">ทุกสถานะ</option>${Object.entries(schema.fields.status.options).map(([k,v])=>`<option value="${esc(k)}" ${state.status===k?'selected':''}>${esc(v)}</option>`).join('')}</select>`;
+    let filter='';if(statusFilterKey&&schema.fields[statusFilterKey]?.options)filter=`<select class="filter-select" id="status-filter" aria-label="กรองสถานะ"><option value="">ทุกสถานะ</option>${Object.entries(schema.fields[statusFilterKey].options).map(([k,v])=>`<option value="${esc(k)}" ${state.status===k?'selected':''}>${esc(v)}</option>`).join('')}</select>`;
     const columns=schema.columns||['id','created_at'];
     const qc=r.queue_counts||{};
     const taskQueueBar=(m==='tasks')?`<div class="cc-queue-bar">
@@ -1445,8 +1480,7 @@
       <div><strong>📊 สรุปยอดบริจาคตามตัวกรองปัจจุบัน</strong> <span class="muted">(${state.dateFrom||state.dateTo?`วันที่ ${esc(state.dateFrom||'เริ่มต้น')} ถึง ${esc(state.dateTo||'ปัจจุบัน')}`:'ทุกช่วงเวลา'})</span></div>
       <div class="filter-summary-metrics">
         <span>จำนวนรายการ: <strong>${num(r.total)}</strong> รายการ</span>
-        <span>ยอดที่ยืนยันแล้ว: <strong>${money(r.sum_confirmed_satang||0)}</strong></span>
-        <span>ยอดรวมทั้งหมด (ไม่รวมยกเลิก): <strong>${money(r.sum_total_satang||0)}</strong></span>
+        <span>ยอดบริจาครวมทั้งหมด: <strong>${money(r.sum_total_satang||r.sum_confirmed_satang||0)}</strong></span>
       </div>
     </div>`:'';
     const shipmentBatchBar=(m==='shipments')?`<div class="shipment-batch-bar">
@@ -1459,6 +1493,7 @@
       <div class="batch-bar-right">
         <button type="button" class="btn primary btn-batch-print" id="btn-batch-print" disabled title="เลือกรายการจากตารางแล้วสั่งพิมพ์พร้อมกัน">🖨 พิมพ์ใบปะหน้าชุดที่เลือก (<span id="batch-count-num">0</span>)</button>
         <button type="button" class="btn" id="btn-print-all-preparing" title="ดึงรายการที่สถานะ 'เตรียมจัดส่ง' ทั้งหมดในระบบมาพิมพ์ทันที">🏷 พิมพ์รายการค้างส่งทั้งหมดในระบบ</button>
+        ${canWrite?`<button type="button" class="btn" id="btn-import-tracking" title="นำเข้าเลขพัสดุจากไฟล์ CSV หรือคัดลอกจาก Excel ขนส่งเพื่ออัปเดตเป็นชุด">📥 นำเข้าเลขพัสดุ (CSV)</button>`:''}
       </div>
     </div>`:'';
     $('#page-content').innerHTML=header('MANAGEMENT / '+m.toUpperCase(),schema.label,'จัดการข้อมูลพร้อมระบบค้นหาและบันทึกประวัติการเปลี่ยนแปลง',actions)+
@@ -1466,7 +1501,7 @@
       taskQueueBar+
       donationSummaryStrip+
       shipmentBatchBar+
-      `<div class="toolbar"><div class="toolbar-left"><input id="search-records" class="search-input" type="search" value="${esc(state.q)}" placeholder="ค้นหาชื่อ รหัส หรือรายละเอียด…" aria-label="ค้นหา">${filter}</div><div class="toolbar-right" style="display:flex;gap:8px">${roleAllows('reports')?btn('⇩ ส่งออก CSV','export'):''}</div></div><section class="panel table-panel"><div class="table-header"><div><h3>รายการทั้งหมด</h3><p>พบ ${num(r.total)} รายการ</p></div><span class="pill">หน้า ${num(r.page)} / ${num(r.pages)}</span></div><div class="table-wrap"><table><thead><tr>${m==='shipments'?`<th class="cell-check"><input type="checkbox" id="chk-all-shipments" class="chk-header" title="เลือกทั้งหมดในหน้านี้" aria-label="เลือกทั้งหมด"></th>`:''}${columns.map(col=>`<th>${esc(schema.fields[col]?.label||({created_at:'วันที่สร้าง',updated_at:'อัปเดต',contact_phone:'เบอร์โทรลูกค้า'}[col]||col))}</th>`).join('')}<th>จัดการ</th></tr></thead><tbody>${r.items.length?r.items.map(row=>`<tr>${m==='shipments'?`<td class="cell-check"><input type="checkbox" class="chk-ship-row" data-id="${esc(row.id)}" data-status="${esc(row.status||'')}" aria-label="เลือกรายการ ${esc(row.id)}"></td>`:''}${columns.map((col,i)=>`<td class="${i===0?'cell-primary':''}">${humanValue(col,row[col],schema.fields[col],row,m,canWrite)}</td>`).join('')}<td><div class="table-actions">${rowActionButtons(m,row,canWrite)}</div></td></tr>`).join(''):`<tr><td colspan="${columns.length+1+(m==='shipments'?1:0)}"><div class="empty"><div class="empty-icon">☷</div><h3>ไม่พบข้อมูล</h3><p>ลองค้นหาด้วยคำอื่น ปรับช่วงวันที่ หรือเพิ่มรายการใหม่</p></div></td></tr>`}</tbody></table></div><div class="table-footer"><span>${r.total?`แสดง ${(r.page-1)*20+1}–${Math.min(r.total,r.page*20)} จาก ${num(r.total)}`:'ไม่มีรายการ'}</span><div class="pagination"><button id="prev-page" class="btn small" ${r.page<=1?'disabled':''}>ก่อนหน้า</button><button id="next-page" class="btn small" ${r.page>=r.pages?'disabled':''}>ถัดไป</button></div></div></section>`;
+      `<div class="toolbar"><div class="toolbar-left"><input id="search-records" class="search-input" type="search" value="${esc(state.q)}" placeholder="ค้นหาชื่อ รหัส หรือรายละเอียด…" aria-label="ค้นหา">${filter}</div><div class="toolbar-right" style="display:flex;gap:8px">${roleAllows('reports')?btn('⇩ ส่งออก CSV','export'):''}</div></div><section class="panel table-panel"><div class="table-header"><div><h3>รายการทั้งหมด</h3><p>พบ ${num(r.total)} รายการ</p></div><span class="pill">หน้า ${num(r.page)} / ${num(r.pages)}</span></div><div class="table-wrap"><table class="${m==='donations'?'donations-table':''}"><thead><tr>${m==='shipments'?`<th class="cell-check"><input type="checkbox" id="chk-all-shipments" class="chk-header" title="เลือกทั้งหมดในหน้านี้" aria-label="เลือกทั้งหมด"></th>`:''}${columns.map(col=>{const donHdr=m==='donations'?{contact_phone:'เบอร์โทร / ผู้บริจาค',campaign_id:'โครงการ',amount_satang:'ยอดบริจาค / วันที่',hadeeya_id:'รายการฮาดียะห์',hadeeya_status:'สถานะ'}[col]:null;return `<th>${esc(donHdr||schema.fields[col]?.label||({created_at:'วันที่สร้าง',updated_at:'อัปเดต',contact_phone:'เบอร์โทรศัพท์'}[col]||col))}</th>`;}).join('')}<th>จัดการ</th></tr></thead><tbody>${r.items.length?r.items.map(row=>`<tr>${m==='shipments'?`<td class="cell-check"><input type="checkbox" class="chk-ship-row" data-id="${esc(row.id)}" data-status="${esc(row.status||'')}" aria-label="เลือกรายการ ${esc(row.id)}"></td>`:''}${columns.map((col,i)=>`<td class="${i===0?'cell-primary':''}">${humanValue(col,row[col],schema.fields[col],row,m,canWrite)}</td>`).join('')}<td><div class="table-actions">${rowActionButtons(m,row,canWrite,allowDelete)}</div></td></tr>`).join(''):`<tr><td colspan="${columns.length+1+(m==='shipments'?1:0)}"><div class="empty"><div class="empty-icon">☷</div><h3>ไม่พบข้อมูล</h3><p>ลองค้นหาด้วยคำอื่น ปรับช่วงวันที่ หรือเพิ่มรายการใหม่</p></div></td></tr>`}</tbody></table></div><div class="table-footer"><span>${r.total?`แสดง ${(r.page-1)*20+1}–${Math.min(r.total,r.page*20)} จาก ${num(r.total)}`:'ไม่มีรายการ'}</span><div class="pagination"><button id="prev-page" class="btn small" ${r.page<=1?'disabled':''}>ก่อนหน้า</button><button id="next-page" class="btn small" ${r.page>=r.pages?'disabled':''}>ถัดไป</button></div></div></section>`;
     if(showDateFilter)wireDateFilterBar();
     $('[data-action="new"]')?.addEventListener('click',()=>openForm(m));
     $('[data-action="export"]')?.addEventListener('click',()=>{
@@ -1483,6 +1518,20 @@
     $('#status-filter')?.addEventListener('change',e=>{state.status=e.target.value;state.page=1;render();});
     document.querySelectorAll('[data-view]').forEach(b=>b.addEventListener('click',()=>viewRecord(m,b.dataset.view)));
     document.querySelectorAll('[data-edit]').forEach(b=>b.addEventListener('click',()=>openForm(m,b.dataset.edit)));
+    document.querySelectorAll('[data-delete]').forEach(b=>b.addEventListener('click',async()=>{
+      if(!confirm('ยืนยันการลบรายการนี้หรือไม่? (ระบบจะเก็บประวัติไว้เพื่อการตรวจสอบ)'))return;
+      b.disabled=true;
+      try{
+        await api('record',{module:m,id:b.dataset.delete},'DELETE',{version:Number(b.dataset.ver||1)});
+        delete state.options[m];delete state.optionItems[m];
+        if(m==='shipments'){delete state.options.stock_lots;delete state.optionItems.stock_lots;}
+        toast('ลบข้อมูลเรียบร้อย');
+        render();
+      }catch(err){
+        b.disabled=false;
+        toast(err.message,true);
+      }
+    }));
     document.querySelectorAll('[data-print-shipment]').forEach(b=>b.addEventListener('click',()=>openShippingLabels({id:b.dataset.printShipment})));
     document.querySelectorAll('[data-ship-dispatch]').forEach(b=>b.addEventListener('click',()=>openQuickDispatchModal(b.dataset.shipDispatch)));
     document.querySelectorAll('[data-ship-notify]').forEach(b=>b.addEventListener('click',()=>openTrackingNotifyModal(b.dataset.shipNotify)));
@@ -1563,6 +1612,10 @@
       $('#btn-print-all-preparing')?.addEventListener('click',()=>{
         openShippingLabels({preparing:1});
       });
+
+      $('#btn-import-tracking')?.addEventListener('click',()=>{
+        openBatchImportTrackingModal();
+      });
     }
   }
   async function openCallCenterModal(taskId,overrideDonationId='',draftOverride=null){
@@ -1585,9 +1638,9 @@
       let selectedHStatus='';
       if(!donation){
         selectedHStatus='none';
-      } else if(donation.hadeeya_status==='receive' || donation.hadeeya_id){
+      } else if(donation.hadeeya_status==='receive' || (donation.hadeeya_status==='confirmed' && donation.hadeeya_id) || donation.hadeeya_id){
         selectedHStatus='receive';
-      } else if(donation.hadeeya_status==='none'){
+      } else if(['none','no_hadeeya','self_pickup'].includes(donation.hadeeya_status)){
         selectedHStatus='none';
       } else {
         selectedHStatus='';
@@ -2056,7 +2109,7 @@
             }
             if(input.dataset.rel==='hadeeya'){
               const stEl=$('#f_hadeeya_status',form);
-              if(stEl && (!stEl.value || stEl.value==='none'))stEl.value='receive';
+              if(stEl && (!stEl.value || stEl.value==='no_hadeeya'))stEl.value='contacting';
               const hQtyEl=$('#f_hadeeya_qty',form);
               if(hQtyEl && (!hQtyEl.value || Number(hQtyEl.value)<=0))hQtyEl.value='1';
               const lotInput=$('#f_lot_id',form);
@@ -2104,7 +2157,7 @@
         if(module==='categories')record.active??='1';
         if(module==='campaigns'){record.start_date??=today;record.status??='active';}
         if(module==='receivers'){record.kind??='callcenter';record.active??='1';}
-        if(module==='donations'){record.donated_at??=today;record.status??='pending';record.channel??='bank';record.distribution_period??='once';record.hadeeya_status??='none';}
+        if(module==='donations'){record.donated_at??=today;record.distribution_period??='once';record.hadeeya_status??='contacting';}
         if(module==='hadeeya'){record.unit??='ชิ้น';record.active??='1';}
         if(module==='stock_lots')record.quantity??=1;
         if(module==='delivery_companies')record.active??='1';
@@ -2133,7 +2186,7 @@
       }
       const fields=await Promise.all(Object.entries(schema.fields).map(([k,v])=>fieldHTML(k,v,record[k]??'',!!id,module,id||'')));
       const shipmentStockNote=module==='shipments'?`<div class="secondary-note" style="margin-top:16px"><strong>📦 ระบบอัตโนมัติสำหรับการจัดส่ง:</strong> เลือกฮาดียะห์แล้วระบบจะเลือกล็อตสต็อกที่มีของ (FIFO) ให้อัตโนมัติ · เลือกรายการบริจาคแล้วดึงที่อยู่ผู้รับให้อัตโนมัติ · พิมพ์เลขพัสดุแล้วปรับสถานะเป็น <em>จัดส่งแล้ว</em> พร้อมลงวันที่ส่งให้อัตโนมัติ</div>`:'';
-      modal((id?'แก้ไข':'เพิ่ม')+' '+schema.label,`<form id="record-form"><div class="form-grid">${fields.join('')}</div>${shipmentStockNote}<div class="form-actions">${id&&roleAllows(module,true)&&state.user.role==='admin'?`<button type="button" class="btn danger" id="delete-record">ลบข้อมูล</button>`:''}<button type="button" class="btn" id="cancel-modal">ยกเลิก</button><button type="submit" class="btn primary">บันทึกข้อมูล</button></div></form>`);
+      modal((id?'แก้ไข':'เพิ่ม')+' '+schema.label,`<form id="record-form"><div class="form-grid">${fields.join('')}</div>${shipmentStockNote}<div class="form-actions">${id&&canDeleteModule(module)?`<button type="button" class="btn danger" id="delete-record">ลบข้อมูล</button>`:''}<button type="button" class="btn" id="cancel-modal">ยกเลิก</button><button type="submit" class="btn primary">บันทึกข้อมูล</button></div></form>`);
       $('#cancel-modal').onclick=closeModal;
       const formEl=$('#record-form');
       wireRelationSearch(formEl);
@@ -2272,7 +2325,7 @@
           <div class="donor-kpi-card highlight">
             <div class="donor-kpi-label">ยอดบริจาคสะสม (Lifetime Value)</div>
             <div class="donor-kpi-val">${money(s.confirmed_satang)}</div>
-            <div class="donor-kpi-sub">ยืนยันแล้ว ${num(s.confirmed_donations)} รายการ${s.pending_satang?` · รอตรวจ ${money(s.pending_satang)}`:''}</div>
+            <div class="donor-kpi-sub">รวมทั้งหมด ${num(s.total_donations)} รายการ</div>
           </div>
           <div class="donor-kpi-card">
             <div class="donor-kpi-label">วันที่บริจาคล่าสุด</div>
@@ -2301,12 +2354,10 @@
             <div class="timeline-card-main">
               <div class="timeline-card-title">
                 <span>${esc(d.campaign_name)}</span>
-                ${humanValue('status',d.status,state.modules.donations?.fields?.status)}
+                ${d.hadeeya_status?humanValue('hadeeya_status',d.hadeeya_status,state.modules.donations?.fields?.hadeeya_status):''}
               </div>
               <div class="timeline-card-sub">
                 <span>📅 วันที่บริจาค: ${esc(dateDisplay(d.donated_at||d.created_at))}</span>
-                <span>ช่องทาง: ${esc({bank:'โอนเงิน',cash:'เงินสด',other:'อื่น ๆ'}[d.channel]||d.channel||'—')}</span>
-                ${d.barcode?`<span>Barcode: ${esc(d.barcode)}</span>`:''}
                 <span>ผู้รับแจ้ง: ${esc(d.receiver_name||'—')}</span>
               </div>
             </div>
@@ -2840,6 +2891,218 @@
       toast(err.message,true);
     }
   }
+  async function openBatchImportTrackingModal(){
+    const couriers=state.optionItems?.delivery_companies||{};
+    const courierOptions=Object.values(couriers).map(c=>`<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
+    const today=new Date().toISOString().slice(0,10);
+
+    const parseTrackingInput=(raw)=>{
+      const lines=raw.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
+      const items=[];
+      const isTracking=t=>/^(TH\d|[A-Z]{2}\d{9}[A-Z]{2}|JT\w+|KEX\w+|KER\w+|SHP\w+|SPX\w+|\d{10,22})/i.test(t);
+
+      const cleanMatchKey=(str)=>{
+        const rcp=str.match(/RCP-[\w-]+/i);
+        if(rcp)return rcp[0];
+        const shp=str.match(/shp_[\w-]+/i);
+        if(shp)return shp[0];
+        const phone=str.match(/0[2-9][0-9-]{7,11}/);
+        if(phone)return phone[0];
+        return str.trim();
+      };
+
+      let pendingRef=null;
+      let pendingTracking=null;
+
+      for(let i=0;i<lines.length;i++){
+        const line=lines[i];
+        let parts=line.split(/[\t,;|]/).map(p=>p.trim()).filter(Boolean);
+        if(parts.length<2)parts=line.split(/\s+/).map(p=>p.trim()).filter(Boolean);
+
+        if(parts.length>=2){
+          let tracking='';
+          let match='';
+          const trkIdx=parts.findIndex(isTracking);
+          if(trkIdx!==-1){
+            tracking=parts[trkIdx];
+            const rest=parts.filter((_,idx)=>idx!==trkIdx);
+            match=rest.join(' ');
+          } else {
+            match=parts.join(' ');
+          }
+
+          if(tracking && match){
+            items.push({tracking_no:tracking,match:cleanMatchKey(match)});
+            pendingRef=null;pendingTracking=null;
+            continue;
+          } else {
+            if(pendingTracking){
+              items.push({tracking_no:pendingTracking,match:cleanMatchKey(match)});
+              pendingTracking=null;
+              continue;
+            } else {
+              pendingRef=match;
+              continue;
+            }
+          }
+        }
+
+        const single=parts[0]||line;
+        if(isTracking(single)){
+          if(pendingRef){
+            items.push({tracking_no:single,match:cleanMatchKey(pendingRef)});
+            pendingRef=null;
+          } else {
+            pendingTracking=single;
+          }
+        } else {
+          if(pendingTracking){
+            items.push({tracking_no:pendingTracking,match:cleanMatchKey(single)});
+            pendingTracking=null;
+          } else {
+            pendingRef=single;
+          }
+        }
+      }
+      return items;
+    };
+
+    const modalHtml=`
+      <div class="stack" style="display:grid;gap:14px">
+        <div class="secondary-note" style="font-size:12px;line-height:1.6">
+          <strong>💡 วิธีนำเข้าเลขพัสดุ (ยืดหยุ่นสูง วางได้ทันที):</strong>
+          <br>• <strong>ในบรรทัดเดียวกัน:</strong> คั่นด้วยเคาะเว้นวรรค แท็บ หรือเครื่องหมายจุลภาค <code>,</code> เช่น:
+          <br>&nbsp;&nbsp;<code>TH8899001122B  RCP-20261111-001</code> หรือ <code>TH8899001122B  081-234-5678</code>
+          <br>• <strong>สลับหน้าหลังได้:</strong> <code>RCP-20261111-001  TH8899001122B</code> (ระบบแยกแยะเลขพัสดุและเลขอ้างอิงให้อัตโนมัติ)
+          <br>• <strong>คนละบรรทัด:</strong> บรรทัดหนึ่งเป็นเลขอ้างอิง/เบอร์โทร และอีกบรรทัดเป็นเลขพัสดุ ระบบก็จับคู่ให้เองได้ครับ
+        </div>
+
+        <div class="form-grid">
+          <label class="form-field">
+            <span class="field-title">บริษัทขนส่ง</span>
+            <select id="import-courier-select">
+              <option value="">— เลือกบริษัทขนส่ง (ถ้ามี) —</option>
+              ${courierOptions}
+            </select>
+          </label>
+          <label class="form-field">
+            <span class="field-title">วันที่จัดส่ง</span>
+            <input type="date" id="import-sent-date" value="${today}">
+          </label>
+          <label class="form-field field-full">
+            <span class="field-title">เลือกไฟล์ CSV หรือ TXT (หรือวางข้อความด้านล่างโดยตรง)</span>
+            <input type="file" id="import-file-input" accept=".csv,.txt">
+          </label>
+          <label class="form-field field-full">
+            <span class="field-title">กล่องข้อความข้อมูลพัสดุ (คัดลอกจาก Excel มาวางได้เลย) <span class="req-star">*</span></span>
+            <textarea id="import-raw-text" rows="7" placeholder="วางข้อมูลที่นี่ เช่น:\nTH8899001122B  RCP-20261111-001\nEF582568151TH  081-234-5678\nJTTH208578789576  อับดุลเลาะห์"></textarea>
+            <div id="import-preview-box" style="margin-top:8px;padding:8px 12px;border-radius:8px;background:var(--card-sub);border:1px solid var(--line);font-size:12px;display:none"></div>
+          </label>
+        </div>
+
+        <div class="form-actions" style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--line);padding-top:14px">
+          <span id="import-status-text" class="muted" style="font-size:12px">ยังไม่ได้นำเข้า</span>
+          <div style="display:flex;gap:10px">
+            <button type="button" class="btn" id="btn-cancel-import">ยกเลิก</button>
+            <button type="button" class="btn primary" id="btn-execute-import" style="gap:6px">
+              <span>✓ นำเข้าและอัปเดตสถานะจัดส่ง</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    modal('📥 นำเข้าเลขพัสดุเป็นชุด (Batch Tracking Import)', modalHtml, true);
+    $('#btn-cancel-import')?.addEventListener('click', closeModal);
+
+    const rawArea=$('#import-raw-text');
+    const previewBox=$('#import-preview-box');
+    const statusText=$('#import-status-text');
+
+    const updateLivePreview=()=>{
+      const raw=(rawArea?.value||'').trim();
+      if(!raw){
+        if(previewBox)previewBox.style.display='none';
+        if(statusText)statusText.textContent='ยังไม่ได้ระบุข้อมูล';
+        return;
+      }
+      const items=parseTrackingInput(raw);
+      if(items.length>0){
+        previewBox.style.display='block';
+        previewBox.innerHTML=`
+          <div style="color:var(--accent-text);font-weight:750;margin-bottom:5px">✓ ตรวจพบ ${num(items.length)} รายการที่พร้อมนำเข้า:</div>
+          <div style="display:grid;gap:4px;max-height:120px;overflow-y:auto;padding-right:4px">
+            ${items.slice(0,5).map((it,idx)=>`
+              <div style="display:flex;align-items:center;gap:8px;background:rgba(255,255,255,.05);padding:3px 8px;border-radius:5px">
+                <span class="muted">${idx+1}.</span>
+                <span>เลขพัสดุ: <strong style="font-family:monospace;color:var(--text)">${esc(it.tracking_no)}</strong></span>
+                <span class="muted">➔</span>
+                <span>อ้างอิง: <span class="pill" style="font-size:11px;padding:1px 6px">${esc(it.match)}</span></span>
+              </div>
+            `).join('')}
+            ${items.length>5?`<div class="muted" style="font-size:11px;margin-top:2px">…และอีก ${num(items.length-5)} รายการ</div>`:''}
+          </div>
+        `;
+        if(statusText)statusText.textContent=`พร้อมนำเข้า ${num(items.length)} รายการ`;
+      } else {
+        previewBox.style.display='block';
+        previewBox.innerHTML=`<span style="color:#eab308">⚠️ ยังไม่พบรูปแบบคู่เลขพัสดุกับข้อมูลอ้างอิง กรุณาตรวจสอบข้อความ</span>`;
+        if(statusText)statusText.textContent='ยังไม่พบข้อมูลที่ตรงรูปแบบ';
+      }
+    };
+
+    rawArea?.addEventListener('input', updateLivePreview);
+
+    $('#import-file-input')?.addEventListener('change', e=>{
+      const file=e.target.files?.[0];
+      if(!file)return;
+      const reader=new FileReader();
+      reader.onload=evt=>{
+        rawArea.value=evt.target.result;
+        updateLivePreview();
+      };
+      reader.readAsText(file);
+    });
+
+    $('#btn-execute-import')?.addEventListener('click', async ()=>{
+      const raw=(rawArea?.value||'').trim();
+      if(!raw){
+        toast('กรุณาระบุข้อมูลเลขพัสดุในช่องข้อความ', true);
+        return;
+      }
+
+      const items=parseTrackingInput(raw);
+
+      if(!items.length){
+        toast('ไม่พบรูปแบบ "เลขพัสดุ และ ข้อมูลอ้างอิง" ในข้อความที่ระบุ กรุณาตรวจสอบ', true);
+        return;
+      }
+
+      const btn=$('#btn-execute-import');
+      btn.disabled=true;
+      btn.textContent='กำลังนำเข้าและจับคู่ข้อมูล…';
+
+      try{
+        const courierId=$('#import-courier-select')?.value||'';
+        const sentAt=$('#import-sent-date')?.value||today;
+
+        const res=await api('import-tracking',{},'POST',{
+          items,
+          courier_id:courierId,
+          sent_at:sentAt
+        });
+
+        closeModal();
+        delete state.options.stock_lots;
+        toast(`✓ นำเข้าสำเร็จ ${res.updated_count} รายการ${res.failed_count>0?` (ไม่พบ ${res.failed_count} รายการ)`:''}`);
+        render();
+      }catch(err){
+        toast(err.message,true);
+        btn.disabled=false;
+        btn.innerHTML='<span>✓ นำเข้าและอัปเดตสถานะจัดส่ง</span>';
+      }
+    });
+  }
   function openUpload(module,id){
     modal('แนบไฟล์ / หลักฐาน',`<form id="upload-form" class="stack" style="display:grid;gap:16px"><label>เลือกไฟล์ PNG / JPG / WEBP / PDF ขนาดสูงสุด 10 MB<input type="file" name="file" accept="image/png,image/jpeg,image/webp,application/pdf" required></label><div class="secondary-note">ไฟล์ถูกเก็บนอกโฟลเดอร์ Public และเปิดผ่าน API ที่ตรวจสิทธิ์เท่านั้น</div><div class="form-actions"><button type="button" class="btn" id="cancel-modal">ยกเลิก</button><button type="submit" class="btn primary">อัปโหลด</button></div></form>`);
     $('#cancel-modal').onclick=closeModal;
@@ -2878,8 +3141,8 @@
     const activeProvinces=(a.by_province||[]).filter(p=>p.province&&p.province!=='ไม่ระบุจังหวัด');
     const activeRegions=(a.by_region||[]).filter(r=>r.region!=='unknown'&&(Number(r.amount_satang)||0)>0);
     const stats=[
-      ['ยอดบริจาคยืนยันแล้ว',money(a.confirmed_satang),'donations',`${num(a.confirmed_count||0)} บิลยืนยัน · เฉลี่ย ${money(a.avg_donation_satang||0)}/บิล`],
-      ['ยอดบริจาครอตรวจสอบ',money(a.pending_satang||0),'donations',`${num(a.donation_status?.pending||0)} รายการรอตรวจสอบ`],
+      ['ยอดบริจาครวมทั้งหมด',money(a.confirmed_satang),'donations',`รวม ${num(a.confirmed_count||0)} รายการบริจาค`],
+      ['ค่าเฉลี่ยต่อรายการบริจาค',money(a.avg_donation_satang||0),'donations',`คำนวณจาก ${num(a.confirmed_count||0)} รายการ`],
       ['ผู้บริจาคที่ร่วมบริจาค',`${num(a.unique_donors_count||0)} คน`,'contacts',`จากฐานสมาชิกทั้งหมด ${num(c.contacts||0)} คน`],
       ['พื้นที่ผู้บริจาคทั่วประเทศ',`${num(activeProvinces.length)} จังหวัด`,'campaigns',`ครอบคลุม ${num(activeRegions.length)} ภูมิภาค`]
     ];
@@ -3545,8 +3808,6 @@
             <label class="check-row"><input id="ai-enabled-check" type="checkbox" name="enabled" value="1" ${aiCfg.enabled||!aiCfg.has_key?'checked':''}> <span>เปิดใช้งานระบบ AI ช่วยค้นหาและแก้คำผิดอัตโนมัติบนแถบค้นหาด้านบน</span></label>
             <label class="check-row"><input id="ai-fallback-check" type="checkbox" name="auto_fallback" value="1" ${aiCfg.auto_fallback!==false?'checked':''}> <span>สลับไปใช้โมเดลสำรองอัตโนมัติ (Auto-Fallback) เมื่อโควต้าโมเดลหลักเต็ม</span></label>
           </div>
-          <div id="ai-quota-wrap">${renderQuotaCard(aiCfg.usage, aiCfg.model)}</div>
-          <div class="secondary-note" style="margin-bottom:12px"><strong>หมายเหตุเรื่องการดึงโควต้าจาก Google AI Studio:</strong> Google ไม่ได้เปิด Public API ให้ดึงหน้าตาราง Rate Limit โดยตรงด้วย API Key ธรรมดา แต่จะส่ง <code>usageMetadata (จำนวน Tokens)</code> กลับมาทุกครั้งที่เรียกใช้งาน ระบบนี้จึงทำหน้าที่<strong>นับและคำนวณโควต้าที่ใช้ไป/คงเหลือ (RPD, RPM, TPM) ของแต่ละโมเดลให้อัตโนมัติ</strong>ตามเกณฑ์ของ Google AI Studio ครับ</div>
           <div class="form-actions" style="margin-top:10px">${aiCfg.has_key?`<button type="button" class="btn danger" id="clear-ai-key">ลบ API Key</button>`:''}<button type="button" id="save-ai-btn" class="btn primary">✦ บันทึกตั้งค่า Gemini AI</button></div>
         </div>
       </section>`:''}
