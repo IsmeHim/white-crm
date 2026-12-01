@@ -245,6 +245,7 @@
       all:     { hero:true,  goal:true,  kpis:true,  map:true,  ranking:true,  feed:true  },
       hero:    { hero:true,  goal:true,  kpis:true,  map:false, ranking:false, feed:false },
       ranking: { hero:false, goal:false, kpis:false, map:false, ranking:true,  feed:false },
+      map:     { hero:false, goal:false, kpis:false, map:true,  ranking:false, feed:false },
       geo:     { hero:false, goal:false, kpis:false, map:true,  ranking:true,  feed:false },
       feed:    { hero:false, goal:false, kpis:false, map:false, ranking:false, feed:true  }
     };
@@ -255,26 +256,29 @@
       return 'custom';
     };
 
-    const sceneOrder = ['all', 'hero', 'ranking', 'geo', 'feed'];
-    const defaultRotateCfg = {
-      enabled: false,
-      intervalSec: 15,
-      autoOnFullscreen: true,
-      scenes: { all: true, hero: true, ranking: true, geo: true, feed: true }
-    };
-    let wbRotateCfg = { ...defaultRotateCfg, scenes: { ...defaultRotateCfg.scenes } };
+    const defaultPlaylistSteps = [
+      { key:'ranking', label:'🏆 อันดับจังหวัดสูงสุด', enabled:true,  seconds:10 },
+      { key:'map',     label:'🗺️ แผนที่ประเทศไทย',     enabled:true,  seconds:5  },
+      { key:'feed',    label:'♥ รายการร่วมบุญล่าสุด',  enabled:true,  seconds:8  },
+      { key:'hero',    label:'💰 ยอดรวม & เป้าหมาย',   enabled:false, seconds:8  },
+      { key:'geo',     label:'🗺️ แผนที่ + จังหวัดคู่กัน', enabled:false, seconds:8  },
+      { key:'all',     label:'🎬 ครบทุกส่วน',          enabled:false, seconds:10 }
+    ];
+    let wbPlaylist = { playing: false, steps: defaultPlaylistSteps.map(s => ({ ...s })) };
     try{
-      const savedRot = JSON.parse(localStorage.getItem('wb-rotate-cfg-v1') || 'null');
-      if(savedRot && typeof savedRot === 'object'){
-        wbRotateCfg = {
-          ...defaultRotateCfg,
-          ...savedRot,
-          intervalSec: Math.max(5, Number(savedRot.intervalSec) || 15),
-          scenes: { ...defaultRotateCfg.scenes, ...(savedRot.scenes || {}) }
-        };
+      const savedPl = JSON.parse(localStorage.getItem('wb-playlist-v1') || 'null');
+      if(savedPl && typeof savedPl === 'object'){
+        wbPlaylist.playing = !!savedPl.playing;
+        if(Array.isArray(savedPl.steps)){
+          wbPlaylist.steps = defaultPlaylistSteps.map(def => {
+            const found = savedPl.steps.find(x => x.key === def.key);
+            if(!found) return { ...def };
+            return { ...def, enabled: !!found.enabled, seconds: Math.max(2, Math.min(300, parseInt(found.seconds, 10) || def.seconds)) };
+          });
+        }
       }
     }catch(_){}
-    const saveRotateCfg = () => localStorage.setItem('wb-rotate-cfg-v1', JSON.stringify(wbRotateCfg));
+    const savePlaylist = () => localStorage.setItem('wb-playlist-v1', JSON.stringify(wbPlaylist));
 
     const [initialData, thGeo] = await Promise.all([
       api('wallboard', { campaign_id: wbSelectedCampaign, scope: wbScope }),
@@ -291,14 +295,12 @@
     let wakeLockSentinel = null;
     let isMapDragging = false;
     let isSceneTransitioning = false;
-    let rotateElapsedMs = 0;
 
     const geoProvLookup = {};
     if(thGeo?.provinces){ thGeo.provinces.forEach(gp => { geoProvLookup[gp.th] = gp; }); }
 
     const box = $('#page-content');
     box.innerHTML = `<div class="wb-shell ${wbWidgets.cleanChrome?'wb-clean-chrome':''}" id="wb-shell">
-      <div class="progress-line wb-rotate-bar ${wbRotateCfg.enabled?'':'hidden'}" id="wb-rotate-bar"><div class="w-pct-0" id="wb-rotate-bar-fill"></div></div>
       <button type="button" class="wb-floating-restore ${wbWidgets.cleanChrome?'':'hidden'}" id="wb-restore-chrome-btn" title="แสดงแถบตั้งค่าและปุ่มควบคุม">⚙ ตั้งค่าจอ LIVE</button>
 
       <div class="wb-topbar">
@@ -326,34 +328,32 @@
 
       <div class="wb-scene-bar">
         <div class="wb-scene-presets">
-          <span class="wb-scene-label">🎬 เลือกฉาก:</span>
+          <span class="wb-scene-label">🎬 ฉาก LIVE:</span>
           <button type="button" class="wb-scene-pill" data-wb-preset="all">ครบทุกส่วน</button>
-          <button type="button" class="wb-scene-pill" data-wb-preset="hero">💰 ยอดรวม & เป้าหมาย</button>
-          <button type="button" class="wb-scene-pill" data-wb-preset="ranking">🏆 อันดับจังหวัดสูงสุด</button>
-          <button type="button" class="wb-scene-pill" data-wb-preset="geo">🗺️ แผนที่ + จังหวัด</button>
-          <button type="button" class="wb-scene-pill" data-wb-preset="feed">♥ รายการร่วมบุญล่าสุด</button>
+          <button type="button" class="wb-scene-pill" data-wb-preset="hero">💰 ยอด & เป้าหมาย</button>
+          <button type="button" class="wb-scene-pill" data-wb-preset="ranking">🏆 อันดับจังหวัด</button>
+          <button type="button" class="wb-scene-pill" data-wb-preset="map">🗺️ แผนที่</button>
+          <button type="button" class="wb-scene-pill" data-wb-preset="geo">🗺️ แผนที่+จังหวัด</button>
+          <button type="button" class="wb-scene-pill" data-wb-preset="feed">♥ รายการล่าสุด</button>
         </div>
 
         <div class="wb-controls">
-          <div class="wb-autorotate-group ${wbRotateCfg.enabled?'is-running':''}" id="wb-autorotate-group">
-            <button type="button" class="wb-autorotate-toggle" id="wb-autorotate-btn" title="เปิด/ปิดการสลับฉากอัตโนมัติ">${wbRotateCfg.enabled?`🔄 สลับฉาก (${wbRotateCfg.intervalSec}วิ)`:'⏸ สลับอัตโนมัติ'}</button>
-            <select class="wb-rotate-select" id="wb-rotate-sec" aria-label="ตั้งเวลาสลับฉากอัตโนมัติ" title="ตั้งเวลาแสดงผลต่อฉาก">
-              ${[8,10,15,20,30,45,60].map(s => `<option value="${s}" ${wbRotateCfg.intervalSec===s?'selected':''}>หน้าละ ${s} วิ</option>`).join('')}
-            </select>
+          <button type="button" class="wb-ctrl-btn ${wbPlaylist.playing?'active':''}" id="wb-autoplay-btn" title="เปิด/ปิดโหมดสลับหน้าจออัตโนมัติตามเวลาที่ตั้งไว้">▶ สลับหน้าอัตโนมัติ</button>
+          <div class="wb-picker-wrap" id="wb-playlist-wrap">
+            <button type="button" class="wb-ctrl-btn" id="wb-playlist-btn" title="เลือกหน้าและตั้งจำนวนวินาทีของการสลับหน้าอัตโนมัติ">⏱ ตั้งเวลาสลับ ▾</button>
+            <div class="wb-playlist-popover hidden" id="wb-playlist-popover">
+              <div class="wb-popover-title"><span>ลำดับและเวลาสลับหน้าอัตโนมัติ</span><small class="muted">วินาที/หน้า</small></div>
+              ${wbPlaylist.steps.map(st => `<div class="wb-playlist-row">
+                <label><input type="checkbox" data-pl-chk="${esc(st.key)}" ${st.enabled?'checked':''}> <span>${esc(st.label)}</span></label>
+                <span class="wb-sec-wrap"><input type="number" class="wb-sec-input" min="2" max="300" data-pl-sec="${esc(st.key)}" value="${st.seconds}"> วิ</span>
+              </div>`).join('')}
+            </div>
           </div>
-          <button type="button" class="wb-ctrl-btn" id="wb-clean-chrome-btn" title="ซ่อนแถบเมนูด้านบนทั้งหมด เพื่อนำภาพขึ้นจอทีวีสดหรือ OBS">📺 ซ่อนแถบเมนู (ออกจอสด)</button>
+          <button type="button" class="wb-ctrl-btn" id="wb-clean-chrome-btn" title="ซ่อนแถบเมนูด้านบนทั้งหมด เพื่อนำภาพเฉพาะส่วนที่เลือกขึ้นจอทีวีสดหรือ OBS">📺 ซ่อนแถบเมนู</button>
           <div class="wb-picker-wrap" id="wb-picker-wrap">
-            <button type="button" class="wb-ctrl-btn" id="wb-picker-btn">🎛 ตั้งค่าแสดงผล ▾</button>
+            <button type="button" class="wb-ctrl-btn" id="wb-picker-btn">🎛 ผสมส่วนเอง ▾</button>
             <div class="wb-widget-popover hidden" id="wb-widget-popover">
-              <div class="wb-popover-title"><span>🔄 ตั้งค่าสลับฉากอัตโนมัติ</span><small class="muted">เมื่อเปิดหรือเต็มจอ</small></div>
-              <label class="wb-widget-chk"><input type="checkbox" id="wb-rot-on-fs" ${wbRotateCfg.autoOnFullscreen?'checked':''}> <span>⛶ สลับฉากอัตโนมัติทันทีเมื่อกดเต็มจอทีวี</span></label>
-              <label class="wb-widget-chk"><input type="checkbox" data-wb-rot-scene="all" ${wbRotateCfg.scenes.all?'checked':''}> <span>วนฉาก: ครบทุกส่วน</span></label>
-              <label class="wb-widget-chk"><input type="checkbox" data-wb-rot-scene="hero" ${wbRotateCfg.scenes.hero?'checked':''}> <span>วนฉาก: 💰 ยอดรวม & เป้าหมาย</span></label>
-              <label class="wb-widget-chk"><input type="checkbox" data-wb-rot-scene="ranking" ${wbRotateCfg.scenes.ranking?'checked':''}> <span>วนฉาก: 🏆 อันดับจังหวัดสูงสุด</span></label>
-              <label class="wb-widget-chk"><input type="checkbox" data-wb-rot-scene="geo" ${wbRotateCfg.scenes.geo?'checked':''}> <span>วนฉาก: 🗺️ แผนที่ + จังหวัด</span></label>
-              <label class="wb-widget-chk"><input type="checkbox" data-wb-rot-scene="feed" ${wbRotateCfg.scenes.feed?'checked':''}> <span>วนฉาก: ♥ รายการร่วมบุญล่าสุด</span></label>
-              <div class="wb-popover-divider"></div>
-              <div class="wb-popover-title"><span>เลือกส่วนแสดงผลเอง</span><small class="muted">เลือกผสมได้</small></div>
+              <div class="wb-popover-title"><span>เลือกส่วนที่ต้องการให้ออกจอ LIVE</span><small class="muted">เลือกผสมได้</small></div>
               <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="hero"> <span>💰 ยอดบริจาคหลัก</span></label>
               <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="goal"> <span>🎯 หลอดความคืบหน้าเป้าหมาย</span></label>
               <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="kpis"> <span>📊 การ์ดสถิติย่อย 4 ช่อง</span></label>
@@ -361,7 +361,7 @@
               <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="ranking"> <span>🏆 อันดับจังหวัดสูงสุด</span></label>
               <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="feed"> <span>♥ รายการร่วมบริจาคล่าสุด</span></label>
               <div class="wb-popover-divider"></div>
-              <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="celebrate"> <span>🎉 แบนเนอร์ฉลองเมื่อยอดใหม่เข้า</span></label>
+              <label class="wb-widget-chk"><input type="checkbox" data-wb-wchk="celebrate"> <span>🎉 แถบแจ้งเตือนเมื่อมียอดใหม่เข้า</span></label>
             </div>
           </div>
         </div>
@@ -370,6 +370,7 @@
       <div id="wb-celebrate-slot" class="hidden"></div>
 
       <div class="wb-grid" id="wb-dynamic-grid"></div>
+      <div class="progress-line wb-playlist-bar ${wbPlaylist.playing?'':'hidden'}" id="wb-playlist-bar"><div id="wb-playlist-fill" class="w-pct-0"></div></div>
     </div>`;
 
     const shellEl = $('#wb-shell');
@@ -947,34 +948,25 @@
     const onVisChange = () => { if(!document.hidden) pollNow(false); };
     document.addEventListener('visibilitychange', onVisChange);
 
-    // Scene Presets, Auto-Rotation & Custom Widget Popover Wiring
-    const rotGroupEl = $('#wb-autorotate-group');
-    const rotBtnEl = $('#wb-autorotate-btn');
-    const rotSecEl = $('#wb-rotate-sec');
-    const rotBarEl = $('#wb-rotate-bar');
-    const rotBarFillEl = $('#wb-rotate-bar-fill');
+    // Auto-Rotate Playlist Engine & Custom Widget Popover Wiring
+    let playlistIdx = 0;
+    let slideStartedAt = performance.now();
+    const autoplayBtn = $('#wb-autoplay-btn');
+    const plBarEl = $('#wb-playlist-bar');
+    const plFillEl = $('#wb-playlist-fill');
 
-    const syncAutoRotateUi = () => {
-      const totalMs = wbRotateCfg.intervalSec * 1000;
-      const remainSec = Math.max(1, Math.ceil((totalMs - rotateElapsedMs) / 1000));
-      const pct = wbRotateCfg.enabled ? Math.min(100, Math.max(0, Math.round((rotateElapsedMs / Math.max(1, totalMs)) * 100))) : 0;
-      rotGroupEl?.classList.toggle('is-running', !!wbRotateCfg.enabled);
-      if(rotBtnEl){
-        rotBtnEl.textContent = wbRotateCfg.enabled ? `🔄 สลับฉาก (${remainSec}วิ)` : '⏸ สลับอัตโนมัติ';
-      }
-      if(rotSecEl && Number(rotSecEl.value) !== wbRotateCfg.intervalSec){
-        rotSecEl.value = String(wbRotateCfg.intervalSec);
-      }
-      rotBarEl?.classList.toggle('hidden', !wbRotateCfg.enabled);
-      if(rotBarFillEl) rotBarFillEl.className = `w-pct-${pct}`;
-    };
+    const getEnabledPlaylistSteps = () => wbPlaylist.steps.filter(s => s.enabled && scenePresets[s.key]);
 
-    const switchSceneAnimated = (presetKey) => {
+    const switchSceneAnimated = (presetKey, animateFade = true) => {
       const p = scenePresets[presetKey];
       if(!p || isSceneTransitioning) return;
+      if(!animateFade){
+        wbWidgets = { ...wbWidgets, ...p };
+        saveWidgets();
+        renderWallboardData(currentData, true);
+        return;
+      }
       isSceneTransitioning = true;
-      rotateElapsedMs = 0;
-      syncAutoRotateUi();
       if(dynGridEl) dynGridEl.classList.add('wb-scene-out');
       setTimeout(() => {
         wbWidgets = { ...wbWidgets, ...p };
@@ -985,65 +977,128 @@
       }, 210);
     };
 
-    const advanceNextScene = () => {
-      const enabledKeys = sceneOrder.filter(k => wbRotateCfg.scenes[k]);
-      if(enabledKeys.length < 2) return;
-      const curKey = detectActivePreset();
-      const idx = enabledKeys.indexOf(curKey);
-      const nextKey = enabledKeys[(idx + 1) % enabledKeys.length];
-      switchSceneAnimated(nextKey);
+    const applySlideAtIndex = (idx, animateFade = true) => {
+      const activeSteps = getEnabledPlaylistSteps();
+      if(!activeSteps.length) return;
+      playlistIdx = ((idx % activeSteps.length) + activeSteps.length) % activeSteps.length;
+      const step = activeSteps[playlistIdx];
+      slideStartedAt = performance.now();
+      switchSceneAnimated(step.key, animateFade);
     };
 
-    const rotateTimer = setInterval(() => {
-      if(!wbRotateCfg.enabled || document.hidden || isMapDragging || isSceneTransitioning) return;
-      rotateElapsedMs += 250;
-      const totalMs = wbRotateCfg.intervalSec * 1000;
-      if(rotateElapsedMs >= totalMs){
-        rotateElapsedMs = 0;
-        advanceNextScene();
+    const syncAutoplayUI = (remainSec = null) => {
+      if(autoplayBtn){
+        autoplayBtn.classList.toggle('active', wbPlaylist.playing);
+        autoplayBtn.textContent = wbPlaylist.playing
+          ? `⏸ กำลังสลับหน้า${remainSec !== null ? ` (${remainSec} วิ)` : ''}`
+          : '▶ สลับหน้าอัตโนมัติ';
+      }
+      plBarEl?.classList.toggle('hidden', !wbPlaylist.playing);
+      if(!wbPlaylist.playing && plFillEl) plFillEl.className = 'w-pct-0';
+    };
+
+    if(wbPlaylist.playing){
+      const activeSteps = getEnabledPlaylistSteps();
+      if(activeSteps.length >= 1){
+        const curKey = detectActivePreset();
+        const foundIdx = activeSteps.findIndex(s => s.key === curKey);
+        applySlideAtIndex(foundIdx >= 0 ? foundIdx : 0, false);
       } else {
-        syncAutoRotateUi();
+        wbPlaylist.playing = false;
+      }
+    }
+    syncAutoplayUI();
+
+    const playlistTimer = setInterval(() => {
+      if(!wbPlaylist.playing || document.hidden || !shellEl.isConnected || isMapDragging || isSceneTransitioning) return;
+      const activeSteps = getEnabledPlaylistSteps();
+      if(!activeSteps.length){
+        wbPlaylist.playing = false;
+        savePlaylist();
+        syncAutoplayUI();
+        return;
+      }
+      if(playlistIdx >= activeSteps.length) playlistIdx = 0;
+      const curStep = activeSteps[playlistIdx];
+      const durMs = Math.max(2000, (Number(curStep.seconds) || 5) * 1000);
+      const elapsed = performance.now() - slideStartedAt;
+      const pct = Math.min(100, Math.max(0, Math.round((elapsed / durMs) * 100)));
+      const remain = Math.max(1, Math.ceil((durMs - elapsed) / 1000));
+      if(plFillEl) plFillEl.className = `w-pct-${pct}`;
+      syncAutoplayUI(remain);
+      if(elapsed >= durMs){
+        applySlideAtIndex(playlistIdx + 1, true);
       }
     }, 250);
 
-    rotBtnEl?.addEventListener('click', () => {
-      wbRotateCfg.enabled = !wbRotateCfg.enabled;
-      rotateElapsedMs = 0;
-      saveRotateCfg();
-      syncAutoRotateUi();
+    autoplayBtn?.addEventListener('click', () => {
+      const activeSteps = getEnabledPlaylistSteps();
+      if(!wbPlaylist.playing && activeSteps.length < 2){
+        toast('กรุณาติ๊กเลือกอย่างน้อย 2 หน้าในเมนู "⏱ ตั้งเวลาสลับ"', true);
+        $('#wb-playlist-popover')?.classList.remove('hidden');
+        return;
+      }
+      wbPlaylist.playing = !wbPlaylist.playing;
+      savePlaylist();
+      if(wbPlaylist.playing){
+        const curKey = detectActivePreset();
+        const foundIdx = activeSteps.findIndex(s => s.key === curKey);
+        applySlideAtIndex(foundIdx >= 0 ? foundIdx : 0, true);
+      }
+      syncAutoplayUI();
     });
 
-    rotSecEl?.addEventListener('change', e => {
-      wbRotateCfg.intervalSec = Math.max(5, Number(e.target.value) || 15);
-      rotateElapsedMs = 0;
-      if(!wbRotateCfg.enabled) wbRotateCfg.enabled = true;
-      saveRotateCfg();
-      syncAutoRotateUi();
+    const plBtn = $('#wb-playlist-btn');
+    const plPopover = $('#wb-playlist-popover');
+    const alignPopoverInView = (btnEl, popEl) => {
+      if(!btnEl || !popEl) return;
+      const shellRect = shellEl.getBoundingClientRect();
+      const btnRect = btnEl.getBoundingClientRect();
+      const spaceFromShellLeft = btnRect.right - shellRect.left;
+      popEl.classList.toggle('align-left', spaceFromShellLeft < 390);
+    };
+    plBtn?.addEventListener('click', e => {
+      e.stopPropagation();
+      $('#wb-widget-popover')?.classList.add('hidden');
+      alignPopoverInView(plBtn, plPopover);
+      plPopover?.classList.toggle('hidden');
     });
 
-    $('#wb-rot-on-fs')?.addEventListener('change', e => {
-      wbRotateCfg.autoOnFullscreen = !!e.target.checked;
-      saveRotateCfg();
-    });
-
-    shellEl.querySelectorAll('[data-wb-rot-scene]').forEach(chk => {
+    shellEl.querySelectorAll('[data-pl-chk]').forEach(chk => {
       chk.addEventListener('change', () => {
-        const key = chk.dataset.wbRotScene;
-        wbRotateCfg.scenes[key] = chk.checked;
-        const activeList = sceneOrder.filter(k => wbRotateCfg.scenes[k]);
-        if(activeList.length < 2){
-          wbRotateCfg.scenes[key] = true;
+        const st = wbPlaylist.steps.find(x => x.key === chk.dataset.plChk);
+        if(!st) return;
+        st.enabled = chk.checked;
+        if(getEnabledPlaylistSteps().length === 0){
+          st.enabled = true;
           chk.checked = true;
-          toast('ต้องเลือกอย่างน้อย 2 ฉากสำหรับการสลับฉากอัตโนมัติ', true);
+          toast('ต้องเปิดไว้อย่างน้อย 1 หน้าในรายการสลับอัตโนมัติ', true);
           return;
         }
-        saveRotateCfg();
+        savePlaylist();
+        slideStartedAt = performance.now();
+      });
+    });
+
+    shellEl.querySelectorAll('[data-pl-sec]').forEach(inp => {
+      inp.addEventListener('change', () => {
+        const st = wbPlaylist.steps.find(x => x.key === inp.dataset.plSec);
+        if(!st) return;
+        const val = Math.max(2, Math.min(300, parseInt(inp.value, 10) || st.seconds));
+        inp.value = String(val);
+        st.seconds = val;
+        savePlaylist();
       });
     });
 
     shellEl.querySelectorAll('[data-wb-preset]').forEach(btn => {
       btn.addEventListener('click', () => {
         const key = btn.dataset.wbPreset;
+        if(wbPlaylist.playing){
+          wbPlaylist.playing = false;
+          savePlaylist();
+          syncAutoplayUI();
+        }
         if(detectActivePreset() === key) return;
         switchSceneAnimated(key);
       });
@@ -1053,11 +1108,16 @@
     const popoverEl = $('#wb-widget-popover');
     pickerBtn?.addEventListener('click', e => {
       e.stopPropagation();
+      plPopover?.classList.add('hidden');
+      alignPopoverInView(pickerBtn, popoverEl);
       popoverEl?.classList.toggle('hidden');
     });
     const onDocClick = e => {
       if(popoverEl && !popoverEl.classList.contains('hidden') && !e.target.closest('#wb-picker-wrap')){
         popoverEl.classList.add('hidden');
+      }
+      if(plPopover && !plPopover.classList.contains('hidden') && !e.target.closest('#wb-playlist-wrap')){
+        plPopover.classList.add('hidden');
       }
     };
     document.addEventListener('click', onDocClick);
@@ -1071,6 +1131,11 @@
           chk.checked = true;
           toast('ต้องเปิดแสดงผลอย่างน้อย 1 ส่วนบนหน้าจอ LIVE', true);
           return;
+        }
+        if(wbPlaylist.playing && key !== 'celebrate'){
+          wbPlaylist.playing = false;
+          savePlaylist();
+          syncAutoplayUI();
         }
         saveWidgets();
         renderWallboardData(currentData, true);
@@ -1159,21 +1224,9 @@
     requestWakeLock();
 
     const fsBtn = $('#wb-fullscreen-btn');
-    let autoStartedByFs = false;
     const syncFsButton = () => {
       const isFs = document.fullscreenElement === shellEl || shellEl.classList.contains('wb-fixed-fullscreen');
       if(fsBtn) fsBtn.textContent = isFs ? '✕ ออกจากเต็มจอ' : '⛶ เต็มจอทีวี';
-      if(isFs && wbRotateCfg.autoOnFullscreen && !wbRotateCfg.enabled){
-        wbRotateCfg.enabled = true;
-        autoStartedByFs = true;
-        rotateElapsedMs = 0;
-        syncAutoRotateUi();
-      } else if(!isFs && autoStartedByFs){
-        wbRotateCfg.enabled = false;
-        autoStartedByFs = false;
-        rotateElapsedMs = 0;
-        syncAutoRotateUi();
-      }
       if(!isFs && !wbWidgets.cleanChrome) shellEl.classList.remove('wb-idle-controls');
       else bumpActivity();
     };
@@ -1203,7 +1256,7 @@
     wbCleanupFn = () => {
       clearInterval(clockTimer);
       clearInterval(pollTimer);
-      clearInterval(rotateTimer);
+      clearInterval(playlistTimer);
       if(celebrateTimer) clearTimeout(celebrateTimer);
       if(idleTimer) clearTimeout(idleTimer);
       if(animFrame) cancelAnimationFrame(animFrame);
