@@ -24,7 +24,7 @@ final class Store
     public function __construct(string $base = CRM_STORAGE)
     {
         $this->base = rtrim($base, '/\\');
-        foreach (['locks', 'exports', 'uploads'] as $dir) {
+        foreach (['locks', 'exports', 'uploads', 'imports/inbox', 'imports/done', 'imports/failed'] as $dir) {
             $this->ensureDirectory($this->base . '/' . $dir);
         }
 
@@ -439,5 +439,10 @@ final class Store
             }
         }
         return $total;
+    }
+
+    public function basePath(): string
+    {
+        return $this->base;
     }
 }

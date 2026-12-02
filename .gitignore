@@ -19,6 +19,16 @@
 !/storage/backups/.gitkeep
 /storage/locks/*
 !/storage/locks/.gitkeep
+/storage/imports/*
+!/storage/imports/inbox/
+/storage/imports/inbox/*
+!/storage/imports/inbox/.gitkeep
+!/storage/imports/done/
+/storage/imports/done/*
+!/storage/imports/done/.gitkeep
+!/storage/imports/failed/
+/storage/imports/failed/*
+!/storage/imports/failed/.gitkeep
 
 # Logs & Temporary Files
 *.log

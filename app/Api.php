@@ -171,6 +171,8 @@ final class Api {
                 case 'audit':
                     $this->audit($method);break;
                 case 'export': $this->export();break;
+                case 'import-contacts': $this->importContacts($method);break;
+                case 'watch-import': $this->watchImport($method);break;
                 case 'change-password':$this->changePassword($method);break;
                 case 'upload':$this->upload($method);break;
                 case 'file':$this->downloadFile($method);break;
@@ -3163,6 +3165,58 @@ final class Api {
             'created_count'=>$createdCount,
             'message'=>$createdCount>0?"ดึงรายการข้อมูลไม่ครบเข้าคิว Call Center เพิ่ม {$createdCount} รายการ":"ข้อมูลในคิวเป็นปัจจุบันแล้ว ไม่พบรายการตกหล่นเพิ่มเติม",
         ]);
+    }
+    private function importContacts(string $method): never {
+        if($method!=='POST')crm_json(['error'=>'Method not allowed'],405);
+        $this->auth->require('contacts','write');
+        $body=crm_input();
+        $actorId=$this->auth->current()['id'];
+        $mode=trim((string)($body['mode']??'upsert'));
+        $defaultType=trim((string)($body['default_type']??'donor'));
+        $defaultTag=trim((string)($body['default_tag']??''));
+
+        $items=[];
+        if(isset($body['items']) && is_array($body['items'])){
+            $items=$body['items'];
+        } elseif(isset($body['raw_text']) && is_string($body['raw_text'])){
+            $items=Importer::parseRaw($body['raw_text']);
+        }
+        if(!$items){
+            throw new InvalidArgumentException('ไม่พบข้อมูลสำหรับนำเข้า กรุณาตรวจสอบไฟล์หรือข้อความที่วาง');
+        }
+        if(count($items)>1000){
+            throw new InvalidArgumentException('จำนวนต่อรอบเกิน 1,000 รายการ กรุณานำเข้าผ่านหน้าจอเว็บเพื่อให้ระบบแบ่งชุดอัตโนมัติ');
+        }
+
+        $stats=Importer::importContacts($this->store,$items,$actorId,$mode,$defaultType,$defaultTag);
+        if(($stats['created']+$stats['updated'])>0){
+            $this->store->transact([$this->auditChange('contacts','batch_import','imported_'.$stats['created'].'_updated_'.$stats['updated'])]);
+        }
+
+        crm_json([
+            'ok'=>true,
+            'stats'=>$stats,
+        ]);
+    }
+    private function watchImport(string $method): never {
+        if($method==='GET'){
+            $this->auth->require('contacts','read');
+            crm_json(['ok'=>true,'status'=>Importer::getWatchStatus($this->store)]);
+        }
+        if($method!=='POST')crm_json(['error'=>'Method not allowed'],405);
+        $this->auth->require('contacts','write');
+        $body=crm_input();
+        $op=trim((string)($body['op']??'tick'));
+        if($op==='save_settings'){
+            $status=Importer::saveWatchSettings($this->store,$body);
+            crm_json(['ok'=>true,'status'=>$status]);
+        }
+        $actorId=$this->auth->current()['id'];
+        $res=Importer::scanWatchFolder($this->store,$actorId,$op==='scan');
+        if(($res['created']+$res['updated'])>0){
+            $this->store->transact([$this->auditChange('contacts','auto_watch_import','auto_imported_'.$res['created'].'_updated_'.$res['updated'])]);
+        }
+        crm_json(['ok'=>true]+$res);
     }
     private function httpPostJson(string $url,string $bodyJson): array {
         if(function_exists('curl_init')){

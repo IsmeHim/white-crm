@@ -1472,7 +1472,7 @@
     for(const f of Object.values(schema.fields))if(f.type==='relation'&&(roleAllows(f.module)||f.module==='contacts'||f.module==='hadeeya'))await optionNames(f.module).catch(()=>({}));
     const canWrite=roleAllows(m,true)&&!schema.readonly;
     const allowDelete=canDeleteModule(m);
-    const actions=canWrite?btn(m==='tasks'?'＋ เพิ่มงานติดตาม':'＋ เพิ่มข้อมูล','new'):'';
+    const actions=(m==='contacts'&&canWrite?btn('📥 นำเข้าข้อมูล (Import)','import-contacts')+' ':'')+(canWrite?btn(m==='tasks'?'＋ เพิ่มงานติดตาม':'＋ เพิ่มข้อมูล','new','primary'):'');
     let filter='';if(statusFilterKey&&schema.fields[statusFilterKey]?.options)filter=`<select class="filter-select" id="status-filter" aria-label="กรองสถานะ"><option value="">ทุกสถานะ</option>${Object.entries(schema.fields[statusFilterKey].options).map(([k,v])=>`<option value="${esc(k)}" ${state.status===k?'selected':''}>${esc(v)}</option>`).join('')}</select>`;
     const columns=m==='tasks'?['cc_donor','cc_detail','cc_status']:(schema.columns||['id','created_at']);
     const qc=r.queue_counts||{};
@@ -1521,6 +1521,7 @@
       `<section class="panel table-panel"><div class="table-header"><div><h3>${m==='tasks'?'คิวรายชื่อผู้บริจาค':'รายการทั้งหมด'}</h3><p>พบ ${num(r.total)} รายการ</p></div><span class="pill">หน้า ${num(r.page)} / ${num(r.pages)}</span></div><div class="table-wrap"><table class="${m==='donations'?'donations-table':(m==='tasks'?'tasks-table':'')}"><thead><tr>${m==='shipments'?`<th class="cell-check"><input type="checkbox" id="chk-all-shipments" class="chk-header" title="เลือกทั้งหมดในหน้านี้" aria-label="เลือกทั้งหมด"></th>`:''}${columns.map(col=>{const donHdr=m==='donations'?{contact_phone:'เบอร์โทร / ผู้บริจาค',campaign_id:'โครงการ',amount_satang:'ยอดบริจาค / วันที่',hadeeya_id:'รายการฮาดียะห์',hadeeya_status:'สถานะ'}[col]:(m==='tasks'?{cc_donor:'ผู้บริจาค / เบอร์โทร',cc_detail:'ยอดบริจาค & สิ่งที่ต้องถาม',cc_status:'สถานะ'}[col]:null);return `<th>${esc(donHdr||schema.fields[col]?.label||({created_at:'วันที่สร้าง',updated_at:'อัปเดต',contact_phone:'เบอร์โทรศัพท์'}[col]||col))}</th>`;}).join('')}<th>จัดการ</th></tr></thead><tbody>${r.items.length?r.items.map(row=>`<tr class="${m==='tasks'&&canWrite?'cc-clickable-row':''}" ${m==='tasks'&&canWrite?`data-cc-row="${esc(row.id)}"`:''}>${m==='shipments'?`<td class="cell-check"><input type="checkbox" class="chk-ship-row" data-id="${esc(row.id)}" data-status="${esc(row.status||'')}" aria-label="เลือกรายการ ${esc(row.id)}"></td>`:''}${columns.map((col,i)=>`<td class="${i===0?'cell-primary':''}">${humanValue(col,row[col],schema.fields[col],row,m,canWrite)}</td>`).join('')}<td><div class="table-actions">${rowActionButtons(m,row,canWrite,allowDelete)}</div></td></tr>`).join(''):`<tr><td colspan="${columns.length+1+(m==='shipments'?1:0)}"><div class="empty"><div class="empty-icon">${m==='tasks'?'✓':'☷'}</div><h3>${m==='tasks'?'ไม่มีสายค้างในคิวนี้':'ไม่พบข้อมูล'}</h3><p>${m==='tasks'?'ผู้บริจาคในหมวดนี้ได้รับการติดต่อครบเรียบร้อยแล้ว':'ลองค้นหาด้วยคำอื่น ปรับช่วงวันที่ หรือเพิ่มรายการใหม่'}</p></div></td></tr>`}</tbody></table></div><div class="table-footer"><span>${r.total?`แสดง ${(r.page-1)*20+1}–${Math.min(r.total,r.page*20)} จาก ${num(r.total)}`:'ไม่มีรายการ'}</span><div class="pagination"><button id="prev-page" class="btn small" ${r.page<=1?'disabled':''}>ก่อนหน้า</button><button id="next-page" class="btn small" ${r.page>=r.pages?'disabled':''}>ถัดไป</button></div></div></section>`;
     if(showDateFilter)wireDateFilterBar();
     $('[data-action="new"]')?.addEventListener('click',()=>openForm(m));
+    $('[data-action="import-contacts"]')?.addEventListener('click',()=>openImportContactsModal());
     $('[data-action="export"]')?.addEventListener('click',()=>{
       const u=new URL(location.pathname,location.href);
       u.searchParams.set('api','export');u.searchParams.set('module',m);
@@ -1947,6 +1948,724 @@
     }catch(err){
       toast(err.message,true);
     }
+  }
+
+  function parseImportRawClient(rawText){
+    const text=String(rawText||'').replace(/^\uFEFF/,'').trim();
+    if(!text)return [];
+    try{
+      const parsed=JSON.parse(text);
+      if(Array.isArray(parsed))return parsed.filter(x=>x&&typeof x==='object'&&!Array.isArray(x));
+      if(parsed && typeof parsed==='object'){
+        for(const k of ['items','records','data','contacts','families']){
+          if(Array.isArray(parsed[k]))return parsed[k].filter(x=>x&&typeof x==='object'&&!Array.isArray(x));
+        }
+        return [parsed];
+      }
+    }catch(_){}
+
+    if(text.startsWith('{')||text.startsWith('[')){
+      const items=[];
+      let depth=0,inStr=false,escFlag=false,objStart=-1;
+      for(let i=0;i<text.length;i++){
+        const ch=text[i];
+        if(inStr){
+          if(escFlag)escFlag=false;
+          else if(ch==='\\')escFlag=true;
+          else if(ch==='"')inStr=false;
+          continue;
+        }
+        if(ch==='"')inStr=true;
+        else if(ch==='{'){
+          if(depth===0)objStart=i;
+          depth++;
+        } else if(ch==='}'){
+          if(depth>0){
+            depth--;
+            if(depth===0 && objStart>=0){
+              try{
+                const obj=JSON.parse(text.slice(objStart,i+1));
+                if(obj && typeof obj==='object' && !Array.isArray(obj))items.push(obj);
+              }catch(_){}
+              objStart=-1;
+            }
+          }
+        }
+      }
+      if(items.length)return items;
+      throw new Error('รูปแบบ JSON ไม่ถูกต้อง กรุณาตรวจสอบวงเล็บปีกกา { ... }');
+    }
+
+    // CSV / TSV fallback
+    const lines=text.split(/\r?\n/).filter(l=>l.trim()!=='');
+    if(lines.length<2)return [];
+    const delim=(lines[0].split('\t').length>lines[0].split(',').length)?'\t':',';
+    const splitRow=line=>{
+      const cols=[];let cur='',inQ=false;
+      for(let i=0;i<line.length;i++){
+        const c=line[i];
+        if(c==='"'){
+          if(inQ && line[i+1]==='"'){cur+='"';i++;}
+          else inQ=!inQ;
+        } else if(c===delim && !inQ){cols.push(cur.trim());cur='';}
+        else cur+=c;
+      }
+      cols.push(cur.trim());
+      return cols;
+    };
+    const headers=splitRow(lines[0]);
+    const out=[];
+    for(let r=1;r<lines.length;r++){
+      const vals=splitRow(lines[r]);
+      if(!vals.some(v=>v!==''))continue;
+      const obj={};
+      headers.forEach((h,idx)=>{if(h)obj[h]=vals[idx]??'';});
+      out.push(obj);
+    }
+    return out;
+  }
+
+  function previewImportItemClient(raw){
+    const clean=(v,noNum=false)=>{
+      if(v===null||v===undefined||typeof v==='object')return '';
+      const s=String(v).trim().replace(/\s+/g,' ');
+      if(!s||s==='-'||s==='--'||s==='null'||s==='undefined')return '';
+      if(/^(--|เลือก|ไม่ระบุ|select)/i.test(s))return '';
+      if(noNum && /^\d+$/.test(s))return '';
+      return s;
+    };
+    const personal=(raw.personal&&typeof raw.personal==='object')?raw.personal:{};
+    const addrObj=(raw.address&&typeof raw.address==='object')?raw.address:null;
+    const metaObj=(raw.meta&&typeof raw.meta==='object')?raw.meta:{};
+
+    let legacyId=clean(raw.legacy_id||raw['รหัสระบบเก่า']);
+    if(!legacyId){
+      const sid=clean(raw.source_id);
+      if(sid)legacyId='WC-'+sid;
+      else{
+        const m=String(metaObj.url||'').match(/\/family\/edit\/(\d+)/);
+        if(m)legacyId='WC-'+m[1];
+      }
+    }
+    const name=clean(personal.name??raw.name??raw.fullname??raw.full_name??raw['ชื่อ-นามสกุล']??raw['ชื่อ']);
+    const rawTel=clean(personal.tel??personal.phone??raw.phone??raw.tel??raw.mobile??raw['เบอร์โทรศัพท์']??raw['เบอร์โทร']);
+    const mTel=rawTel.match(/0\d[\d\- ]{7,12}/);
+    const phone=mTel?formatThaiPhone(mTel[0].trim()):(rawTel?formatThaiPhone(rawTel):'');
+    if(!name && !phone)return null;
+
+    let province='',fullAddr='';
+    if(addrObj){
+      const line=clean(addrObj.address);
+      const sub=clean(addrObj.subdistrictText||addrObj.subdistrict,true);
+      const dist=clean(addrObj.districtText||addrObj.district,true);
+      let prov=clean(addrObj.provinceText||addrObj.province,true);
+      const zip=clean(addrObj.zipcodeText||addrObj.zipcode);
+      if(prov){const dp=detectThaiProvince(prov);if(dp)prov=dp;}
+      else if(line)prov=detectThaiProvince(line);
+      province=prov;
+      const isBkk=(prov==='กรุงเทพมหานคร');
+      const parts=[];
+      if(line)parts.push(line);
+      if(sub && !line.includes(sub))parts.push(/^(แขวง|ต\.|ตำบล)/.test(sub)?sub:((isBkk?'แขวง':'ต.')+sub));
+      if(dist && !line.includes(dist))parts.push(/^(เขต|อ\.|อำเภอ)/.test(dist)?dist:((isBkk?'เขต':'อ.')+dist));
+      if(prov && !line.includes(prov))parts.push((isBkk||/^(จ\.|จังหวัด)/.test(prov))?prov:('จ.'+prov));
+      if(zip && !line.includes(zip))parts.push(zip);
+      fullAddr=parts.join(' ');
+    } else {
+      fullAddr=clean(raw.address??raw['ที่อยู่']??raw['ที่อยู่จัดส่ง']);
+      province=clean(raw.province??raw['จังหวัด'],true) || detectThaiProvince(fullAddr);
+    }
+
+    return {
+      legacy_id:legacyId,
+      name:name||`ไม่ระบุชื่อ (${phone})`,
+      phone,
+      province,
+      address:fullAddr,
+    };
+  }
+
+  async function extractZipItemsClient(arrayBuf){
+    const bytes=new Uint8Array(arrayBuf);
+    const view=new DataView(arrayBuf);
+    const len=bytes.length;
+    if(len<22)throw new Error('ไฟล์ .zip ไม่สมบูรณ์');
+    const minOff=Math.max(0,len-65557);
+    let eocd=-1;
+    for(let i=len-22;i>=minOff;i--){
+      if(bytes[i]===0x50 && view.getUint32(i,true)===0x06054b50){eocd=i;break;}
+    }
+    if(eocd<0)throw new Error('ไม่พบสารบัญไฟล์ .zip');
+    const cdSize=view.getUint32(eocd+12,true);
+    const cdOffset=view.getUint32(eocd+16,true);
+    const cdEnd=Math.min(len,cdOffset+cdSize);
+    const dec=new TextDecoder('utf-8');
+    let pos=cdOffset;
+    const allItems=[];
+    let subFileCount=0;
+
+    while(pos+46<=cdEnd && view.getUint32(pos,true)===0x02014b50){
+      const method=view.getUint16(pos+10,true);
+      const compSize=view.getUint32(pos+20,true);
+      const uncompSize=view.getUint32(pos+24,true);
+      const nameLen=view.getUint16(pos+28,true);
+      const extraLen=view.getUint16(pos+30,true);
+      const commentLen=view.getUint16(pos+32,true);
+      const localOff=view.getUint32(pos+42,true);
+      const entryName=dec.decode(bytes.subarray(pos+46,pos+46+nameLen)).replace(/\\/g,'/');
+      pos+=46+nameLen+extraLen+commentLen;
+
+      const baseName=entryName.split('/').pop()||'';
+      if(entryName.endsWith('/')||entryName.startsWith('__MACOSX/')||baseName.startsWith('.'))continue;
+      if(!/\.(json|jsonl|ndjson|txt|csv|tsv)$/i.test(baseName))continue;
+      if(compSize===0||uncompSize===0||localOff+30>len)continue;
+      if(view.getUint32(localOff,true)!==0x04034b50)continue;
+
+      const lNameLen=view.getUint16(localOff+26,true);
+      const lExtraLen=view.getUint16(localOff+28,true);
+      const dataOff=localOff+30+lNameLen+lExtraLen;
+      if(dataOff+compSize>len)continue;
+      const compSlice=bytes.subarray(dataOff,dataOff+compSize);
+
+      let textContent='';
+      if(method===0){
+        textContent=dec.decode(compSlice);
+      } else if(method===8 && typeof DecompressionStream==='function'){
+        const ds=new DecompressionStream('deflate-raw');
+        const writer=ds.writable.getWriter();
+        writer.write(compSlice).catch(()=>{});
+        writer.close().catch(()=>{});
+        textContent=await new Response(ds.readable).text();
+      } else {
+        throw new Error(`ไฟล์ ${baseName} ใน .zip ใช้วิธีบีบอัดที่ไม่รองรับ`);
+      }
+
+      if(textContent){
+        subFileCount++;
+        try{
+          const sub=parseImportRawClient(textContent);
+          for(const it of sub)allItems.push(it);
+        }catch(_){}
+      }
+    }
+    return {items:allItems,subFileCount};
+  }
+
+  function openImportContactsModal(initialTab='watch'){
+    if(!roleAllows('contacts',true)){toast('ไม่มีสิทธิ์นำเข้าข้อมูลสมาชิก',true);return;}
+    const html=`
+      <div class="imp-mode-tabs" role="tablist">
+        <button type="button" class="imp-mode-tab ${initialTab==='watch'?'active':''}" data-imp-tab="watch">🔄 โฟลเดอร์ดูดไฟล์อัตโนมัติ (Auto-Watch)</button>
+        <button type="button" class="imp-mode-tab ${initialTab==='manual'?'active':''}" data-imp-tab="manual">📂 อัปโหลดไฟล์ / วางข้อความเอง (หลายไฟล์ & .zip)</button>
+      </div>
+
+      <div id="imp-pane-watch" class="${initialTab==='watch'?'':'hidden'}">
+        <div class="imp-watch-banner">
+          <div>
+            <strong>📂 โฟลเดอร์รับไฟล์อัตโนมัติ (โยนไฟล์ .json, .jsonl, .csv หรือ .zip ลงที่นี่ได้เลย)</strong>
+            <div class="muted">ระบบจะสแกนดูดข้อมูลเข้าฐานข้อมูลให้อัตโนมัติ และย้ายไฟล์ที่เสร็จแล้วไปเก็บในโฟลเดอร์ <code>done/</code> เพื่อไม่ให้นำเข้าซ้ำ</div>
+          </div>
+          <div class="imp-watch-path-row">
+            <code class="imp-watch-path-code" id="imp-inbox-path">กำลังโหลดที่อยู่โฟลเดอร์…</code>
+            <button type="button" class="btn small" id="imp-copy-path">📋 คัดลอกพาธ</button>
+          </div>
+          <div class="imp-watch-stats">
+            <div class="imp-watch-badges" id="imp-watch-badges"></div>
+            <button type="button" class="btn primary small" id="imp-scan-now">⚡ สแกนและดูดไฟล์เดี๋ยวนี้</button>
+          </div>
+        </div>
+
+        <div class="imp-watch-cfg">
+          <div class="imp-options-grid">
+            <label class="form-field">
+              <span class="field-title">เมื่อพบข้อมูลซ้ำ</span>
+              <select id="imp-w-mode">
+                <option value="upsert">อัปเดตข้อมูลทับรายการเดิม + เพิ่มคนใหม่</option>
+                <option value="skip_existing">ข้ามรายการที่ซ้ำ (เพิ่มเฉพาะคนใหม่)</option>
+              </select>
+            </label>
+            <label class="form-field">
+              <span class="field-title">ประเภทสมาชิก</span>
+              <select id="imp-w-type">
+                <option value="donor">ผู้บริจาค</option>
+                <option value="member">สมาชิก</option>
+                <option value="organization">องค์กร</option>
+              </select>
+            </label>
+            <label class="form-field">
+              <span class="field-title">ติดแท็กกลุ่มอัตโนมัติ</span>
+              <input type="text" id="imp-w-tag" placeholder="เช่น ระบบเก่า">
+            </label>
+          </div>
+          <div class="imp-watch-cfg-bottom">
+            <label class="check-row"><input type="checkbox" id="imp-w-enabled" checked> <span>เปิดระบบดูดไฟล์อัตโนมัติเป็นระยะ (ทำงานเองทุก 25 วินาทีเมื่อเปิดหน้าเว็บ)</span></label>
+            <button type="button" class="btn small" id="imp-w-save">💾 บันทึกตั้งค่า Auto-Import</button>
+          </div>
+        </div>
+
+        <div class="imp-preview-box">
+          <div class="imp-preview-head">
+            <strong>🕒 ประวัติการดูดไฟล์อัตโนมัติล่าสุด</strong>
+            <button type="button" class="cc-link-btn" id="imp-w-refresh">↻ รีเฟรชสถานะ</button>
+          </div>
+          <div class="imp-preview-table-wrap" id="imp-watch-history">
+            <div class="muted">กำลังโหลดประวัติ…</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="imp-pane-manual" class="${initialTab==='manual'?'':'hidden'}">
+        <label class="imp-dropzone" id="imp-dropzone">
+          <input type="file" id="imp-file-input" class="imp-file-input" accept=".zip,.json,.jsonl,.ndjson,.txt,.csv,.tsv" multiple>
+          <strong id="imp-file-label">📂 คลิกเลือกไฟล์ (.zip, .json, .csv) หรือลากหลายไฟล์มาวางที่นี่</strong>
+          <small>รองรับไฟล์ .zip และเลือกหลายไฟล์พร้อมกันได้ (กด Ctrl+คลิก หรือ Ctrl+A) ไม่จำกัดจำนวนรายการ</small>
+        </label>
+
+        <div id="imp-file-list-box" class="imp-file-list-box hidden"></div>
+
+        <label class="form-field">
+          <span class="field-title">หรือวางข้อมูล JSON / CSV เพิ่มเติมลงในช่องนี้ <span class="opt-tag">(ไม่บังคับ)</span></span>
+          <textarea id="imp-raw-text" rows="4" placeholder='วางข้อมูล เช่น {"address":{...},"personal":{"name":"...","tel":"02..."},"source_id":1}{...}' spellcheck="false"></textarea>
+        </label>
+
+        <div class="imp-options-grid">
+          <label class="form-field">
+            <span class="field-title">กรณีพบรหัสเดิมหรือเบอร์โทรซ้ำ</span>
+            <select id="imp-mode">
+              <option value="upsert" selected>อัปเดตข้อมูลทับรายการเดิม + เพิ่มคนใหม่ (แนะนำ)</option>
+              <option value="skip_existing">ข้ามรายการที่ซ้ำ (นำเข้าเฉพาะคนใหม่)</option>
+            </select>
+          </label>
+          <label class="form-field">
+            <span class="field-title">ประเภทสมาชิก</span>
+            <select id="imp-type">
+              <option value="donor" selected>ผู้บริจาค</option>
+              <option value="member">สมาชิก</option>
+              <option value="organization">องค์กร</option>
+            </select>
+          </label>
+          <label class="form-field">
+            <span class="field-title">ติดแท็กกลุ่ม <span class="opt-tag">(ไม่บังคับ)</span></span>
+            <input type="text" id="imp-tag" placeholder="เช่น ระบบเก่า">
+          </label>
+        </div>
+
+        <div id="imp-preview-box" class="imp-preview-box hidden"></div>
+
+        <div id="imp-progress-box" class="imp-progress-box hidden">
+          <div class="imp-progress-top">
+            <span id="imp-progress-text">กำลังนำเข้าข้อมูล…</span>
+            <span id="imp-progress-pct">0%</span>
+          </div>
+          <div class="progress-line"><div id="imp-progress-bar" class="w-pct-0"></div></div>
+        </div>
+
+        <div class="form-actions">
+          <button type="button" class="btn" id="imp-cancel-btn">ปิดหน้าต่าง</button>
+          <button type="button" class="btn primary" id="imp-submit-btn" disabled>📥 เริ่มนำเข้าข้อมูล</button>
+        </div>
+      </div>
+    `;
+
+    modal('📥 นำเข้าข้อมูลสมาชิก / ผู้บริจาค (Auto-Watch & Multi-File / ZIP)',html,true);
+
+    const paneWatch=$('#imp-pane-watch');
+    const paneManual=$('#imp-pane-manual');
+    document.querySelectorAll('[data-imp-tab]').forEach(tab=>tab.addEventListener('click',()=>{
+      const k=tab.dataset.impTab;
+      document.querySelectorAll('[data-imp-tab]').forEach(b=>b.classList.toggle('active',b.dataset.impTab===k));
+      paneWatch?.classList.toggle('hidden',k!=='watch');
+      paneManual?.classList.toggle('hidden',k!=='manual');
+    }));
+
+    // --- Tab 1: Auto-Watch Folder wiring ---
+    const inboxPathEl=$('#imp-inbox-path');
+    const watchBadgesEl=$('#imp-watch-badges');
+    const watchHistEl=$('#imp-watch-history');
+    const wModeEl=$('#imp-w-mode');
+    const wTypeEl=$('#imp-w-type');
+    const wTagEl=$('#imp-w-tag');
+    const wEnabledEl=$('#imp-w-enabled');
+    let currentInboxPath='';
+
+    const renderWatchStatus=st=>{
+      if(!st)return;
+      currentInboxPath=st.inbox_path||'';
+      if(inboxPathEl)inboxPathEl.textContent=currentInboxPath||'storage/imports/inbox';
+      if(wModeEl)wModeEl.value=st.mode||'upsert';
+      if(wTypeEl)wTypeEl.value=st.default_type||'donor';
+      if(wTagEl)wTagEl.value=st.default_tag||'';
+      if(wEnabledEl)wEnabledEl.checked=st.enabled!==false;
+
+      if(watchBadgesEl){
+        watchBadgesEl.innerHTML=`
+          <span class="cc-tag ${st.enabled!==false?'ok':'muted'}">${st.enabled!==false?'🟢 เปิดดูดอัตโนมัติอยู่':'⚪ ปิดอัตโนมัติชั่วคราว'}</span>
+          <span class="cc-tag ${st.inbox_count>0?'warn':'muted'}">📥 รอใน inbox: ${num(st.inbox_count||0)} ไฟล์</span>
+          <span class="cc-tag ok">✓ เก็บใน done/: ${num(st.done_count||0)} ไฟล์</span>
+          ${st.failed_count>0?`<span class="cc-tag red">⚠️ ผิดพลาด (failed/): ${num(st.failed_count)} ไฟล์</span>`:''}
+        `;
+      }
+      if(watchHistEl){
+        const hist=st.history||[];
+        if(!hist.length){
+          watchHistEl.innerHTML=`<div class="muted">ยังไม่มีประวัติการดูดไฟล์ — ลองวางไฟล์ .json, .csv หรือ .zip ลงในโฟลเดอร์ inbox ด้านบนได้เลย</div>`;
+        } else {
+          watchHistEl.innerHTML=`
+            <table class="imp-preview-table">
+              <thead><tr><th>เวลา</th><th>ชื่อไฟล์</th><th>ผลการนำเข้า</th><th>สถานะไฟล์</th></tr></thead>
+              <tbody>
+                ${hist.map(h=>`<tr>
+                  <td>${esc(String(h.at||'').replace('T',' ').slice(0,16))}</td>
+                  <td><strong>${esc(h.filename||'')}</strong></td>
+                  <td>${h.status==='success'
+                    ? `+${num(h.created||0)} ใหม่ · ↻ ${num(h.updated||0)} อัปเดต${h.skipped_duplicate?` · ข้ามซ้ำ ${num(h.skipped_duplicate)}`:''}`
+                    : `<span class="cc-tag red">${esc(h.error||'ผิดพลาด')}</span>`}</td>
+                  <td><span class="cc-tag ${h.status==='success'?'ok':'red'}">${h.status==='success'?`✓ ย้ายไป done/`:`⚠️ ย้ายไป failed/`}</span></td>
+                </tr>`).join('')}
+              </tbody>
+            </table>
+          `;
+        }
+      }
+    };
+
+    const loadWatchStatus=async()=>{
+      try{
+        const r=await api('watch-import');
+        renderWatchStatus(r.status);
+      }catch(err){
+        if(watchHistEl)watchHistEl.innerHTML=`<span class="cc-tag red">${esc(err.message)}</span>`;
+      }
+    };
+    loadWatchStatus();
+
+    $('#imp-copy-path')?.addEventListener('click',async()=>{
+      if(!currentInboxPath)return;
+      try{
+        await navigator.clipboard.writeText(currentInboxPath);
+        toast('คัดลอกที่อยู่โฟลเดอร์ inbox แล้ว วางใน File Explorer ได้เลย');
+      }catch(_){
+        toast(currentInboxPath);
+      }
+    });
+
+    $('#imp-w-refresh')?.addEventListener('click',loadWatchStatus);
+
+    $('#imp-w-save')?.addEventListener('click',async e=>{
+      const b=e.currentTarget;b.disabled=true;
+      try{
+        const r=await api('watch-import',{},'POST',{
+          op:'save_settings',
+          enabled:!!wEnabledEl?.checked,
+          mode:wModeEl?.value||'upsert',
+          default_type:wTypeEl?.value||'donor',
+          default_tag:wTagEl?.value.trim()||'',
+        });
+        renderWatchStatus(r.status);
+        toast('บันทึกการตั้งค่า Auto-Watch Folder เรียบร้อย');
+      }catch(err){toast(err.message,true);}
+      finally{b.disabled=false;}
+    });
+
+    $('#imp-scan-now')?.addEventListener('click',async e=>{
+      const b=e.currentTarget;b.disabled=true;
+      const orig=b.textContent;
+      b.textContent='⏳ กำลังสแกนและนำเข้า…';
+      try{
+        const r=await api('watch-import',{},'POST',{op:'scan'});
+        renderWatchStatus(r.status);
+        if(r.processed_files>0){
+          delete state.options.contacts;
+          delete state.optionItems.contacts;
+          toast(`✓ ดูดไฟล์สำเร็จ ${num(r.processed_files)} ไฟล์ (เพิ่มใหม่ ${num(r.created)} · อัปเดต ${num(r.updated)} รายการ)`);
+          if(state.module==='contacts')render();
+        } else {
+          toast('สแกนแล้ว ยังไม่มีไฟล์ใหม่ในโฟลเดอร์ inbox');
+        }
+      }catch(err){toast(err.message,true);}
+      finally{b.disabled=false;b.textContent=orig;}
+    });
+
+    // --- Tab 2: Manual Multi-File + ZIP + Paste wiring ---
+    const dropzone=$('#imp-dropzone');
+    const fileInput=$('#imp-file-input');
+    const fileLabel=$('#imp-file-label');
+    const fileListBox=$('#imp-file-list-box');
+    const rawTextEl=$('#imp-raw-text');
+    const modeEl=$('#imp-mode');
+    const typeEl=$('#imp-type');
+    const tagEl=$('#imp-tag');
+    const previewBox=$('#imp-preview-box');
+    const progressBox=$('#imp-progress-box');
+    const progressText=$('#imp-progress-text');
+    const progressPct=$('#imp-progress-pct');
+    const progressBar=$('#imp-progress-bar');
+    const submitBtn=$('#imp-submit-btn');
+    const cancelBtn=$('#imp-cancel-btn');
+
+    let fileEntries=[];
+    let parsedItems=[];
+
+    const renderFileList=()=>{
+      if(!fileEntries.length){
+        fileListBox.classList.add('hidden');
+        fileListBox.innerHTML='';
+        fileLabel.textContent='📂 คลิกเลือกไฟล์ (.zip, .json, .csv) หรือลากหลายไฟล์มาวางที่นี่';
+        return;
+      }
+      fileLabel.textContent=`📂 เลือกไว้แล้ว ${num(fileEntries.length)} ไฟล์ (คลิกหรือลากไฟล์มาวางเพิ่มได้อีก)`;
+      fileListBox.classList.remove('hidden');
+      fileListBox.innerHTML=`
+        <div class="imp-file-list-head">
+          <span>📄 ไฟล์ที่เลือก (${num(fileEntries.length)} ไฟล์)</span>
+          <button type="button" class="cc-link-btn" id="imp-clear-files">ล้างไฟล์ทั้งหมด</button>
+        </div>
+        <div class="imp-file-chips">
+          ${fileEntries.map((fe,idx)=>`<div class="imp-file-row">
+            <div class="imp-file-row-left">
+              <span class="imp-file-name">${fe.isZip?'📦':'📄'} ${esc(fe.name)}</span>
+              <span class="muted">(${esc(fe.sizeKB)} KB${fe.subFileCount?` · แตกไฟล์ย่อย ${num(fe.subFileCount)} ไฟล์`:''})</span>
+              ${fe.error
+                ? `<span class="cc-tag red">⚠️ ${esc(fe.error)}</span>`
+                : `<span class="cc-tag ok">✓ ${num(fe.validCount)} รายการ</span>`}
+            </div>
+            <button type="button" class="imp-file-remove" data-rm-file="${idx}" title="เอาไฟล์นี้ออก">✕</button>
+          </div>`).join('')}
+        </div>
+      `;
+      $('#imp-clear-files',fileListBox)?.addEventListener('click',()=>{
+        fileEntries=[];
+        if(fileInput)fileInput.value='';
+        recomputeAll();
+      });
+      fileListBox.querySelectorAll('[data-rm-file]').forEach(btn=>btn.addEventListener('click',()=>{
+        const idx=Number(btn.dataset.rmFile);
+        fileEntries.splice(idx,1);
+        recomputeAll();
+      }));
+    };
+
+    const recomputeAll=()=>{
+      renderFileList();
+      const combined=[];
+      for(const fe of fileEntries){
+        if(fe.items?.length){
+          for(const it of fe.items)combined.push(it);
+        }
+      }
+
+      const pasted=rawTextEl?.value.trim()||'';
+      let pasteErr='';
+      if(pasted){
+        try{
+          const pItems=parseImportRawClient(pasted);
+          for(const it of pItems)combined.push(it);
+        }catch(err){
+          pasteErr=err.message;
+        }
+      }
+
+      parsedItems=combined;
+      if(!combined.length){
+        if(pasteErr){
+          previewBox.classList.remove('hidden');
+          previewBox.innerHTML=`<span class="cc-tag red">⚠️ ข้อความที่วาง: ${esc(pasteErr)}</span>`;
+        } else if(fileEntries.length){
+          previewBox.classList.remove('hidden');
+          previewBox.innerHTML=`<span class="cc-tag warn">⚠️ ไม่พบรายชื่อที่สามารถนำเข้าได้จากไฟล์ที่เลือก</span>`;
+        } else {
+          previewBox.classList.add('hidden');
+        }
+        submitBtn.disabled=true;
+        submitBtn.textContent='📥 เริ่มนำเข้าข้อมูล';
+        return;
+      }
+
+      const previews=[];
+      let validCount=0;
+      for(const it of combined){
+        const p=previewImportItemClient(it);
+        if(p){
+          validCount++;
+          if(previews.length<5)previews.push(p);
+        }
+      }
+
+      if(!validCount){
+        previewBox.classList.remove('hidden');
+        previewBox.innerHTML=`<span class="cc-tag warn">⚠️ ไม่พบรายชื่อที่สามารถนำเข้าได้ กรุณาตรวจสอบรูปแบบข้อมูล</span>`;
+        submitBtn.disabled=true;
+        submitBtn.textContent='📥 เริ่มนำเข้าข้อมูล';
+        return;
+      }
+
+      const srcParts=[];
+      if(fileEntries.length)srcParts.push(`${num(fileEntries.length)} ไฟล์`);
+      if(pasted && !pasteErr)srcParts.push('ข้อความที่วาง');
+
+      previewBox.classList.remove('hidden');
+      previewBox.innerHTML=`
+        <div class="imp-preview-head">
+          <span><strong class="cc-tag ok">✓ รวมพร้อมนำเข้า ${num(validCount)} รายการ</strong> ${srcParts.length?`<span class="muted">(จาก ${esc(srcParts.join(' + '))})</span>`:''}</span>
+          <span class="muted">ตัวอย่าง ${num(previews.length)} รายการแรก</span>
+        </div>
+        <div class="imp-preview-table-wrap">
+          <table class="imp-preview-table">
+            <thead><tr><th>รหัสเดิม</th><th>ชื่อ-นามสกุล</th><th>เบอร์โทรศัพท์</th><th>จังหวัด</th><th>ที่อยู่จัดส่ง (ประกอบอัตโนมัติ)</th></tr></thead>
+            <tbody>
+              ${previews.map(p=>`<tr>
+                <td>${esc(p.legacy_id||'—')}</td>
+                <td><strong>${esc(p.name)}</strong></td>
+                <td>${esc(p.phone||'—')}</td>
+                <td>${esc(p.province||'—')}</td>
+                <td>${esc(p.address||'—')}</td>
+              </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+      submitBtn.disabled=false;
+      submitBtn.textContent=`📥 นำเข้าข้อมูลรวม ${num(validCount)} รายการ${fileEntries.length>1?` (${num(fileEntries.length)} ไฟล์)`:''}`;
+    };
+
+    const readOneFile=file=>new Promise(resolve=>{
+      const sizeKB=(file.size/1024).toFixed(1);
+      const isZip=/\.zip$/i.test(file.name);
+      const reader=new FileReader();
+      reader.onload=async()=>{
+        try{
+          let items=[],subFileCount=0;
+          if(isZip){
+            const z=await extractZipItemsClient(reader.result);
+            items=z.items;
+            subFileCount=z.subFileCount;
+          } else {
+            items=parseImportRawClient(String(reader.result||''));
+          }
+          let validCount=0;
+          for(const it of items){if(previewImportItemClient(it))validCount++;}
+          resolve({
+            key:`${file.name}:${file.size}:${file.lastModified}`,
+            name:file.name,
+            sizeKB,
+            isZip,
+            subFileCount,
+            items,
+            validCount,
+            error:validCount===0?'ไม่พบข้อมูลสมาชิกในไฟล์นี้':'',
+          });
+        }catch(err){
+          resolve({
+            key:`${file.name}:${file.size}:${file.lastModified}`,
+            name:file.name,
+            sizeKB,
+            isZip,
+            subFileCount:0,
+            items:[],
+            validCount:0,
+            error:err.message||'อ่านรูปแบบไม่ได้',
+          });
+        }
+      };
+      reader.onerror=()=>resolve({
+        key:`${file.name}:${file.size}:${file.lastModified}`,
+        name:file.name,
+        sizeKB,
+        isZip,
+        subFileCount:0,
+        items:[],
+        validCount:0,
+        error:'ไม่สามารถอ่านไฟล์ได้',
+      });
+      if(isZip)reader.readAsArrayBuffer(file);
+      else reader.readAsText(file,'UTF-8');
+    });
+
+    const loadSelectedFiles=async fileList=>{
+      const files=Array.from(fileList||[]);
+      if(!files.length)return;
+      fileLabel.textContent=`📄 กำลังอ่านข้อมูลจาก ${num(files.length)} ไฟล์…`;
+      const results=await Promise.all(files.map(readOneFile));
+      const existingByKey=new Map(fileEntries.map((fe,i)=>[fe.key,i]));
+      for(const res of results){
+        if(existingByKey.has(res.key)){
+          fileEntries[existingByKey.get(res.key)]=res;
+        } else {
+          existingByKey.set(res.key,fileEntries.length);
+          fileEntries.push(res);
+        }
+      }
+      if(fileInput)fileInput.value='';
+      recomputeAll();
+    };
+
+    fileInput?.addEventListener('change',e=>loadSelectedFiles(e.target.files));
+    dropzone?.addEventListener('dragover',e=>{e.preventDefault();dropzone.classList.add('drag-over');});
+    dropzone?.addEventListener('dragleave',()=>dropzone.classList.remove('drag-over'));
+    dropzone?.addEventListener('drop',e=>{
+      e.preventDefault();
+      dropzone.classList.remove('drag-over');
+      if(e.dataTransfer?.files?.length)loadSelectedFiles(e.dataTransfer.files);
+    });
+
+    let pasteTimer;
+    rawTextEl?.addEventListener('input',()=>{
+      clearTimeout(pasteTimer);
+      pasteTimer=setTimeout(recomputeAll,200);
+    });
+
+    cancelBtn?.addEventListener('click',closeModal);
+
+    submitBtn?.addEventListener('click',async()=>{
+      if(!parsedItems.length)return;
+      submitBtn.disabled=true;
+      cancelBtn.disabled=true;
+      rawTextEl.disabled=true;
+      progressBox.classList.remove('hidden');
+
+      const chunkSize=250;
+      const total=parsedItems.length;
+      let done=0,sumCreated=0,sumUpdated=0,sumSkippedDup=0,sumSkippedEmpty=0;
+
+      try{
+        for(let offset=0;offset<total;offset+=chunkSize){
+          const batch=parsedItems.slice(offset,offset+chunkSize);
+          const res=await api('import-contacts',{},'POST',{
+            items:batch,
+            mode:modeEl?.value||'upsert',
+            default_type:typeEl?.value||'donor',
+            default_tag:tagEl?.value.trim()||'',
+          });
+          const st=res.stats||{};
+          sumCreated+=Number(st.created||0);
+          sumUpdated+=Number(st.updated||0);
+          sumSkippedDup+=Number(st.skipped_duplicate||0);
+          sumSkippedEmpty+=Number(st.skipped_empty||0);
+          done=Math.min(total,offset+batch.length);
+          const pct=Math.min(100,Math.round((done/total)*100));
+          progressText.textContent=`กำลังนำเข้าข้อมูล… ${num(done)} / ${num(total)} รายการ`;
+          progressPct.textContent=`${pct}%`;
+          progressBar.className=`w-pct-${pct}`;
+        }
+
+        delete state.options.contacts;
+        delete state.optionItems.contacts;
+        closeModal();
+        const parts=[];
+        if(sumCreated>0)parts.push(`เพิ่มใหม่ ${num(sumCreated)} รายการ`);
+        if(sumUpdated>0)parts.push(`อัปเดตข้อมูลเดิม ${num(sumUpdated)} รายการ`);
+        if(sumSkippedDup>0)parts.push(`ข้ามรายการซ้ำ ${num(sumSkippedDup)} รายการ`);
+        if(sumSkippedEmpty>0)parts.push(`ข้ามรายการว่าง ${num(sumSkippedEmpty)} รายการ`);
+        toast(`✓ นำเข้าข้อมูลสำเร็จ (${parts.join(' · ')||'ครบถ้วน'})`);
+        if(state.module!=='contacts')navigate('contacts');
+        else render();
+      }catch(err){
+        toast(err.message,true);
+        submitBtn.disabled=false;
+        cancelBtn.disabled=false;
+        rawTextEl.disabled=false;
+      }
+    });
   }
   async function fieldHTML(k,field,value='',editing=false,forModule='',recordId=''){
     const type=field.type;let input='';const id='f_'+k;const required=field.required?'required':'';
@@ -3904,6 +4623,7 @@ Remove-Item Env:CRM_BACKUP_PASSWORD</pre>
 
           <div class="db-sub-actions-title">เครื่องมือสแนปช็อตด่วน (ไม่เข้ารหัส) และดูแลรักษาฐานข้อมูล</div>
           <div class="db-actions-row">
+            <button type="button" class="btn primary" id="btn-settings-import">📥 นำเข้าข้อมูลสมาชิก (JSON / CSV)</button>
             <button type="button" class="btn" id="btn-backup-sqlite">⇩ ดาวน์โหลดเฉพาะฐานข้อมูล (.sqlite)</button>
             <button type="button" class="btn" id="btn-backup-full">⇩ ดาวน์โหลดชุดข้อมูล + ไฟล์แนบ (.tar)</button>
             <button type="button" class="btn ghost" id="btn-optimize-db">⚡ จัดระเบียบและบีบอัดฐานข้อมูล (VACUUM)</button>
@@ -4006,6 +4726,7 @@ Remove-Item Env:CRM_BACKUP_PASSWORD</pre>
         btnEl.textContent=origLabel;
       }
     });
+    $('#btn-settings-import')?.addEventListener('click',()=>openImportContactsModal());
     $('#btn-backup-sqlite')?.addEventListener('click',()=>{
       toast('กำลังสร้างสแนปช็อตฐานข้อมูล SQLite สำหรับดาวน์โหลด…');
       location.href=`?api=backup-download&format=sqlite&_csrf=${encodeURIComponent(csrf())}`;
@@ -4406,6 +5127,23 @@ Remove-Item Env:CRM_BACKUP_PASSWORD</pre>
     window.addEventListener('popstate',()=>{state.module=new URLSearchParams(location.search).get('module')||'dashboard';state.page=1;makeNav();render();});
     window.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal();});
     await render();
+    if(roleAllows('contacts',true)){
+      const runAutoImportTick=async()=>{
+        if(document.hidden || state.module==='wallboard')return;
+        try{
+          const r=await api('watch-import',{},'POST',{op:'tick'});
+          if(r.processed_files>0){
+            delete state.options.contacts;
+            delete state.optionItems.contacts;
+            toast(`📥 ดูดไฟล์อัตโนมัติ ${num(r.processed_files)} ไฟล์สำเร็จ (+${num(r.created||0)} ใหม่ · ↻ ${num(r.updated||0)} อัปเดต)`);
+            const modalOpen=!$('#modal-backdrop')?.classList.contains('hidden');
+            if(state.module==='contacts' && !modalOpen)render();
+          }
+        }catch(_){}
+      };
+      setTimeout(runAutoImportTick,3000);
+      setInterval(runAutoImportTick,25000);
+    }
     if('serviceWorker'in navigator){navigator.serviceWorker.getRegistrations().then(regs=>regs.forEach(r=>r.unregister())).catch(()=>{});}
   }
   init().catch(e=>console.error(e));
