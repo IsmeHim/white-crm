@@ -52,6 +52,9 @@ if (!$files) {
     exit(1);
 }
 
+@ini_set('memory_limit', '1024M');
+@set_time_limit(300);
+
 $store = new Store();
 $totCreated = 0;
 $totUpdated = 0;

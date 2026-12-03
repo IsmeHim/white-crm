@@ -1285,8 +1285,8 @@
   function humanValue(column,value,field,row=null,module=null,canWrite=false){
     if(module==='donations' && column==='contact_phone'){
       const con=row?.contact_id?(state.optionItems?.contacts?.[row.contact_id]||null):null;
-      const phone=con?.phone||'';
-      const name=con?.name||state.options.contacts?.[row?.contact_id]||'—';
+      const phone=row?.contact_phone||con?.phone||'';
+      const name=row?.contact_name||con?.name||state.options.contacts?.[row?.contact_id]||'—';
       const phoneHtml=phone?`<a href="tel:${esc(phone)}" title="คลิกเพื่อโทร">${esc(phone)}</a>`:'<span class="cell-muted">ไม่ระบุเบอร์</span>';
       return `<div class="cell-stack"><div class="cell-stack-main">${phoneHtml}</div><div class="cell-stack-sub" title="${esc(name)}">${esc(name)}</div></div>`;
     }
@@ -1334,7 +1334,7 @@
       }
     }
     if(column==='contact_phone'){
-      const phone=row?.contact_id?(state.optionItems?.contacts?.[row.contact_id]?.phone||''):'';
+      const phone=row?.contact_phone||(row?.contact_id?(state.optionItems?.contacts?.[row.contact_id]?.phone||''):'');
       return phone?`<a href="tel:${esc(phone)}" title="คลิกเพื่อโทร">${esc(phone)}</a>`:'<span class="cell-muted">—</span>';
     }
     if(value===null||value===undefined||value==='')return '<span class="cell-muted">—</span>';
@@ -1379,7 +1379,10 @@
       const label=qty>1?`${hName} (×${qty})`:hName;
       return `<span class="cell-trunc narrow" title="${esc(label)}">${esc(label)}</span>`;
     }
-    if(field?.type==='relation')return esc(state.options[field.module]?.[value]||String(value).slice(0,23));
+    if(field?.type==='relation'){
+      if(field.module==='contacts' && row?.contact_name)return esc(row.contact_name);
+      return esc(state.options[field.module]?.[value]||String(value).slice(0,23));
+    }
     if(field?.type==='select'){
       let label=field.options?.[String(value)]||String(value);
       let cls=pillClass(value);
@@ -1950,6 +1953,76 @@
     }
   }
 
+  function flattenGroupedImportClient(groups){
+    const out=[];
+    for(const grp of groups){
+      if(!grp||typeof grp!=='object'||Array.isArray(grp))continue;
+      const families=Array.isArray(grp.families)?grp.families:[];
+      const addresses=Array.isArray(grp.addresses)?grp.addresses:[];
+      const legacies=Array.isArray(grp.legacy_records)?grp.legacy_records:[];
+      let bestAddr=null;
+      for(const a of addresses){
+        if(!a||typeof a!=='object'||String(a.is_deleted||'0')==='1')continue;
+        if(String(a.main_address||'0')==='1'){bestAddr=a;break;}
+        if(!bestAddr)bestAddr=a;
+      }
+      if(families.length){
+        for(const fam of families){
+          if(!fam||typeof fam!=='object')continue;
+          const m={...fam};
+          if(fam.id)m.legacy_id='WC-'+String(fam.id).trim();
+          if(bestAddr){
+            for(const k of ['address','tambon','ampor','province','zipcode']){
+              if(!String(m[k]||'').trim() && String(bestAddr[k]||'').trim())m[k]=bestAddr[k];
+            }
+            if(!String(m.tel||'').trim() && String(bestAddr.tel||'').trim())m.tel=bestAddr.tel;
+            if(!String(m.name||'').trim() && String(bestAddr.name||'').trim())m.name=bestAddr.name;
+          }
+          if(legacies[0] && typeof legacies[0]==='object'){
+            for(const k of ['address','tambon','ampor','province','zipcode','tel','name','email','job']){
+              if(!String(m[k]||'').trim() && String(legacies[0][k]||'').trim())m[k]=legacies[0][k];
+            }
+          }
+          out.push(m);
+        }
+        continue;
+      }
+      if(bestAddr){
+        const m={...bestAddr};
+        if(bestAddr.family_id)m.legacy_id='WC-'+String(bestAddr.family_id).trim();
+        else if(grp.match_key)m.legacy_id='WC-GRP-'+String(grp.match_key).trim();
+        out.push(m);
+        continue;
+      }
+      if(legacies[0] && typeof legacies[0]==='object'){
+        const m={...legacies[0]};
+        if(legacies[0].id)m.legacy_id='WC-LEG-'+String(legacies[0].id).trim();
+        out.push(m);
+      }
+    }
+    return out;
+  }
+
+  function extractCleanPhoneClient(rawTel){
+    const s=String(rawTel||'').replace(/\u00A0/g,' ').trim().replace(/^[.,;:'"`~]+/,'');
+    if(!s)return '';
+    const m11=s.match(/(?<!\d)00([689]\d{8})(?!\d)/);
+    if(m11)return formatThaiPhone('0'+m11[1]);
+    const matches=s.match(/0\d[\d\- ]{7,13}/g)||[];
+    for(const cand of matches){
+      const d=cand.replace(/\D+/g,'');
+      if((d.length===9||d.length===10)&&/^0[2-9]/.test(d)&&!/^(\d)\1+$/.test(d)&&d!=='0123456789'){
+        return formatThaiPhone(d);
+      }
+    }
+    const allD=s.replace(/\D+/g,'');
+    if(allD.length===11&&/^00[689]/.test(allD))return formatThaiPhone(allD.slice(1));
+    if((allD.length===9||allD.length===10)&&/^0[2-9]/.test(allD)&&!/^(\d)\1+$/.test(allD)){
+      return formatThaiPhone(allD);
+    }
+    return '';
+  }
+
   function parseImportRawClient(rawText){
     const text=String(rawText||'').replace(/^\uFEFF/,'').trim();
     if(!text)return [];
@@ -1957,6 +2030,7 @@
       const parsed=JSON.parse(text);
       if(Array.isArray(parsed))return parsed.filter(x=>x&&typeof x==='object'&&!Array.isArray(x));
       if(parsed && typeof parsed==='object'){
+        if(Array.isArray(parsed.groups))return flattenGroupedImportClient(parsed.groups);
         for(const k of ['items','records','data','contacts','families']){
           if(Array.isArray(parsed[k]))return parsed[k].filter(x=>x&&typeof x==='object'&&!Array.isArray(x));
         }
@@ -2028,7 +2102,7 @@
   function previewImportItemClient(raw){
     const clean=(v,noNum=false)=>{
       if(v===null||v===undefined||typeof v==='object')return '';
-      const s=String(v).trim().replace(/\s+/g,' ');
+      const s=String(v).replace(/\u00A0/g,' ').trim().replace(/\s+/g,' ');
       if(!s||s==='-'||s==='--'||s==='null'||s==='undefined')return '';
       if(/^(--|เลือก|ไม่ระบุ|select)/i.test(s))return '';
       if(noNum && /^\d+$/.test(s))return '';
@@ -2049,15 +2123,13 @@
     }
     const name=clean(personal.name??raw.name??raw.fullname??raw.full_name??raw['ชื่อ-นามสกุล']??raw['ชื่อ']);
     const rawTel=clean(personal.tel??personal.phone??raw.phone??raw.tel??raw.mobile??raw['เบอร์โทรศัพท์']??raw['เบอร์โทร']);
-    const mTel=rawTel.match(/0\d[\d\- ]{7,12}/);
-    const phone=mTel?formatThaiPhone(mTel[0].trim()):(rawTel?formatThaiPhone(rawTel):'');
-    if(!name && !phone)return null;
+    let phone=extractCleanPhoneClient(rawTel);
 
     let province='',fullAddr='';
     if(addrObj){
       const line=clean(addrObj.address);
-      const sub=clean(addrObj.subdistrictText||addrObj.subdistrict,true);
-      const dist=clean(addrObj.districtText||addrObj.district,true);
+      const sub=clean(addrObj.subdistrictText||addrObj.subdistrict||addrObj.tambon,true);
+      const dist=clean(addrObj.districtText||addrObj.district||addrObj.ampor,true);
       let prov=clean(addrObj.provinceText||addrObj.province,true);
       const zip=clean(addrObj.zipcodeText||addrObj.zipcode);
       if(prov){const dp=detectThaiProvince(prov);if(dp)prov=dp;}
@@ -2072,13 +2144,29 @@
       if(zip && !line.includes(zip))parts.push(zip);
       fullAddr=parts.join(' ');
     } else {
-      fullAddr=clean(raw.address??raw['ที่อยู่']??raw['ที่อยู่จัดส่ง']);
-      province=clean(raw.province??raw['จังหวัด'],true) || detectThaiProvince(fullAddr);
+      const line=clean(raw.address??raw['ที่อยู่']??raw['ที่อยู่จัดส่ง']);
+      const sub=clean(raw.tambon??raw.subdistrictText??raw.subdistrict??raw['ตำบล']??raw['แขวง'],true);
+      const dist=clean(raw.ampor??raw.amphoe??raw.districtText??raw.district??raw['อำเภอ']??raw['เขต'],true);
+      let prov=clean(raw.province??raw['จังหวัด'],true);
+      const zip=clean(raw.zipcode??raw['รหัสไปรษณีย์']);
+      if(prov){const dp=detectThaiProvince(prov);if(dp)prov=dp;}
+      else if(line)prov=detectThaiProvince(line);
+      province=prov;
+      const isBkk=(prov==='กรุงเทพมหานคร');
+      const parts=[];
+      if(line)parts.push(line);
+      if(sub && !line.includes(sub))parts.push(/^(แขวง|ต\.|ตำบล)/.test(sub)?sub:((isBkk?'แขวง':'ต.')+sub));
+      if(dist && !line.includes(dist))parts.push(/^(เขต|อ\.|อำเภอ)/.test(dist)?dist:((isBkk?'เขต':'อ.')+dist));
+      if(prov && !line.includes(prov))parts.push((isBkk||/^(จ\.|จังหวัด)/.test(prov))?prov:('จ.'+prov));
+      if(zip && zip!=='00000' && !line.includes(zip))parts.push(zip);
+      fullAddr=parts.join(' ');
     }
+    if(!phone && fullAddr)phone=extractCleanPhoneClient(fullAddr);
+    if(!name && !phone && !fullAddr)return null;
 
     return {
       legacy_id:legacyId,
-      name:name||`ไม่ระบุชื่อ (${phone})`,
+      name:name||(phone?`ไม่ระบุชื่อ (${phone})`:(legacyId?`ไม่ระบุชื่อ (${legacyId})`:'ไม่ระบุชื่อ')),
       phone,
       province,
       address:fullAddr,
@@ -2623,7 +2711,7 @@
       rawTextEl.disabled=true;
       progressBox.classList.remove('hidden');
 
-      const chunkSize=250;
+      const chunkSize=parsedItems.length>2000?1000:300;
       const total=parsedItems.length;
       let done=0,sumCreated=0,sumUpdated=0,sumSkippedDup=0,sumSkippedEmpty=0;
 
@@ -2677,7 +2765,20 @@
     else if(field.readonly)reqTag=`<span class="opt-tag">(อัตโนมัติ)</span>`;
 
     if(type==='relation'){
-      if(value&&!state.options[field.module]?.[value]&&roleAllows(field.module)){await optionNames(field.module).catch(()=>({}));}
+      if(value&&!state.options[field.module]?.[value]&&roleAllows(field.module)){
+        await optionNames(field.module).catch(()=>({}));
+        if(!state.options[field.module]?.[value]){
+          const one=await api('record',{module:field.module,id:value}).catch(()=>null);
+          const rec=one?.record;
+          if(rec){
+            const lbl=rec.name||rec.title||rec.lot_code||rec.barcode||rec.tracking_no||rec.id;
+            state.options[field.module]=state.options[field.module]||{};
+            state.optionItems[field.module]=state.optionItems[field.module]||{};
+            state.options[field.module][value]=lbl;
+            state.optionItems[field.module][value]=rec;
+          }
+        }
+      }
       const known=state.options[field.module]?.[value] || (value?String(value):'');
       const canQuickAdd=(field.module==='contacts'&&roleAllows('contacts',true));
       const quickAddBtn=canQuickAdd?`<button type="button" class="btn small relation-quick-add-btn" data-target="${id}" data-rel="${esc(field.module)}" style="font-size:11px;padding:2px 8px;min-height:22px;margin-left:auto;font-weight:750;color:var(--accent-text);border-color:rgba(162,187,59,.4);background:rgba(162,187,59,.1)">＋ สร้างผู้บริจาคใหม่</button>`:'';

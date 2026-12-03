@@ -136,7 +136,14 @@ final class Store
      */
     private function buildSearchText(array $summary): string
     {
-        return mb_strtolower(implode(' ', array_map(fn($x) => is_scalar($x) ? (string)$x : '', $summary)), 'UTF-8');
+        $base = mb_strtolower(implode(' ', array_map(fn($x) => is_scalar($x) ? (string)$x : '', $summary)), 'UTF-8');
+        if (!empty($summary['phone'])) {
+            $digits = preg_replace('/\D+/', '', (string)$summary['phone']) ?? '';
+            if ($digits !== '' && !str_contains($base, $digits)) {
+                $base .= ' ' . $digits;
+            }
+        }
+        return $base;
     }
 
     /**
@@ -187,20 +194,72 @@ final class Store
             $dateFrom = isset($filters['date_from']) && preg_match('/^\d{4}-\d\d-\d\d$/', (string)$filters['date_from']) ? (string)$filters['date_from'] : '';
             $dateTo = isset($filters['date_to']) && preg_match('/^\d{4}-\d\d-\d\d$/', (string)$filters['date_to']) ? (string)$filters['date_to'] : '';
             unset($filters['date_from'], $filters['date_to']);
+            $activeFilters = array_filter($filters, fn($v) => $v !== '' && $v !== null);
 
-            $sql = 'SELECT summary_json, search_text FROM records WHERE collection = ? AND (deleted_at IS NULL OR deleted_at = "") ORDER BY created_at DESC, id DESC';
-            $stmt = $this->pdo->prepare($sql);
-            $stmt->execute([$collection]);
+            // Fast SQLite indexed pagination when no PHP-level filter/sum is needed
+            if ($collection !== 'donations' && !$activeFilters && $dateFrom === '' && $dateTo === '') {
+                if ($query === '') {
+                    $total = $this->count($collection);
+                    $pages = max(1, (int)ceil($total / $perPage));
+                    $safePage = min($page, $pages);
+                    $offset = ($safePage - 1) * $perPage;
+                    $stmt = $this->pdo->prepare('SELECT summary_json FROM records WHERE collection = ? AND deleted_at IS NULL ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?');
+                    $stmt->bindValue(1, $collection, PDO::PARAM_STR);
+                    $stmt->bindValue(2, $perPage, PDO::PARAM_INT);
+                    $stmt->bindValue(3, $offset, PDO::PARAM_INT);
+                    $stmt->execute();
+                    $pageItems = [];
+                    while ($rawJson = $stmt->fetchColumn()) {
+                        $decoded = json_decode((string)$rawJson, true);
+                        if (is_array($decoded)) $pageItems[] = $decoded;
+                    }
+                    return [
+                        'items' => $pageItems,
+                        'total' => $total,
+                        'page'  => $safePage,
+                        'pages' => $pages,
+                    ];
+                } else {
+                    $escapedLike = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $query);
+                    $likePat = '%' . $escapedLike . '%';
+                    $stmt = $this->pdo->prepare('SELECT summary_json FROM records WHERE collection = ? AND deleted_at IS NULL AND search_text LIKE ? ESCAPE \'\\\' ORDER BY created_at DESC, id DESC');
+                    $stmt->execute([$collection, $likePat]);
+                    $rawRows = $stmt->fetchAll(PDO::FETCH_COLUMN);
+                    $total = count($rawRows);
+                    $pages = max(1, (int)ceil($total / $perPage));
+                    $safePage = min($page, $pages);
+                    $offset = ($safePage - 1) * $perPage;
+                    $pageItems = [];
+                    foreach (array_slice($rawRows, $offset, $perPage) as $rawJson) {
+                        $decoded = json_decode((string)$rawJson, true);
+                        if (is_array($decoded)) $pageItems[] = $decoded;
+                    }
+                    return [
+                        'items' => $pageItems,
+                        'total' => $total,
+                        'page'  => $safePage,
+                        'pages' => $pages,
+                    ];
+                }
+            }
+
+            if ($query !== '') {
+                $escapedLike = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $query);
+                $sql = 'SELECT summary_json FROM records WHERE collection = ? AND deleted_at IS NULL AND search_text LIKE ? ESCAPE \'\\\' ORDER BY created_at DESC, id DESC';
+                $stmt = $this->pdo->prepare($sql);
+                $stmt->execute([$collection, '%' . $escapedLike . '%']);
+            } else {
+                $sql = 'SELECT summary_json FROM records WHERE collection = ? AND deleted_at IS NULL ORDER BY created_at DESC, id DESC';
+                $stmt = $this->pdo->prepare($sql);
+                $stmt->execute([$collection]);
+            }
 
             $items = [];
             $sumConfirmedSatang = 0;
             $sumTotalSatang = 0;
 
-            while ($row = $stmt->fetch()) {
-                if ($query !== '' && !str_contains((string)$row['search_text'], $query)) {
-                    continue;
-                }
-                $a = json_decode((string)$row['summary_json'], true);
+            while ($rawSum = $stmt->fetchColumn()) {
+                $a = json_decode((string)$rawSum, true);
                 if (!is_array($a) || !empty($a['deleted_at'])) {
                     continue;
                 }
@@ -222,8 +281,8 @@ final class Store
                 }
 
                 $match = true;
-                foreach ($filters as $k => $v) {
-                    if ($v !== '' && $v !== null && (string)($a[$k] ?? '') !== (string)$v) {
+                foreach ($activeFilters as $k => $v) {
+                    if ((string)($a[$k] ?? '') !== (string)$v) {
                         $match = false;
                         break;
                     }
@@ -263,7 +322,7 @@ final class Store
     public function summaries(string $collection): Generator
     {
         $collection = $this->validateCollection($collection);
-        $stmt = $this->pdo->prepare('SELECT summary_json FROM records WHERE collection = ? AND (deleted_at IS NULL OR deleted_at = "") ORDER BY created_at DESC, id DESC');
+        $stmt = $this->pdo->prepare('SELECT summary_json FROM records WHERE collection = ? AND deleted_at IS NULL ORDER BY created_at DESC, id DESC');
         $stmt->execute([$collection]);
 
         while ($raw = $stmt->fetchColumn()) {
@@ -275,12 +334,37 @@ final class Store
     }
 
     /**
+     * Fetch summaries for a specific list of record IDs in chunks (avoids scanning large collections).
+     */
+    public function summariesByIds(string $collection, array $ids): array
+    {
+        $collection = $this->validateCollection($collection);
+        $cleanIds = array_values(array_unique(array_filter(array_map('strval', $ids), fn($x) => $x !== '')));
+        if (!$cleanIds) {
+            return [];
+        }
+        $out = [];
+        foreach (array_chunk($cleanIds, 400) as $chunk) {
+            $placeholders = implode(',', array_fill(0, count($chunk), '?'));
+            $stmt = $this->pdo->prepare("SELECT id, summary_json FROM records WHERE collection = ? AND deleted_at IS NULL AND id IN ({$placeholders})");
+            $stmt->execute(array_merge([$collection], $chunk));
+            while ($row = $stmt->fetch()) {
+                $a = json_decode((string)$row['summary_json'], true);
+                if (is_array($a) && empty($a['deleted_at'])) {
+                    $out[(string)$row['id']] = $a;
+                }
+            }
+        }
+        return $out;
+    }
+
+    /**
      * Count active records in a collection.
      */
     public function count(string $collection): int
     {
         $collection = $this->validateCollection($collection);
-        $stmt = $this->pdo->prepare('SELECT COUNT(*) FROM records WHERE collection = ? AND (deleted_at IS NULL OR deleted_at = "")');
+        $stmt = $this->pdo->prepare('SELECT COUNT(*) FROM records WHERE collection = ? AND deleted_at IS NULL');
         $stmt->execute([$collection]);
         return (int)$stmt->fetchColumn();
     }
