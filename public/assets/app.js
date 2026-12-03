@@ -4975,6 +4975,7 @@ Remove-Item Env:CRM_BACKUP_PASSWORD</pre>
   function wireGlobalSearch(){
     const input=$('#global-search'),box=$('#global-search-results'),aiBtn=$('#ai-search-btn');if(!input||!box)return;
     let timer,aiTimer;
+    let lastSearch={q:'',items:[],fuzzyMods:[]};
     const hide=()=>box.classList.add('hidden');
     const localFuzzyModules=q=>{
       const norm=q.toLowerCase().trim();if(!norm)return[];
@@ -5123,19 +5124,33 @@ Remove-Item Env:CRM_BACKUP_PASSWORD</pre>
     const runSearch=async q=>{
       try{
         const r=await api('search',{q});
-        if(input.value.trim()!==q)return;
+        if(input.value.trim()!==q)return null;
         const fuzzyMods=localFuzzyModules(q);
+        const items=Array.isArray(r.items)?r.items:[];
+        lastSearch={q,items,fuzzyMods};
         let html=`<div id="ai-search-zone"><button type="button" class="ai-trigger-btn" id="trigger-ai-search">✦ ให้ AI วิเคราะห์ "${esc(q)}" แล้วพาไปหน้าที่ต้องการทันที</button></div>`;
         if(fuzzyMods.length){
           html+=`<div class="top-search-head"><span>หน้าที่ตรงหรือใกล้เคียง</span><span>คลิกเพื่อเปิดทันที</span></div>`+fuzzyMods.map(m=>`<button type="button" class="top-search-item" data-qnav="${esc(m.module)}"><span class="top-search-item-icon">${icons[m.module]||'•'}</span><div class="top-search-item-body"><div class="top-search-item-title">ไปที่หน้า ${esc(m.label)}</div><div class="top-search-item-sub">เปิดโมดูล${esc(m.label)}</div></div><span class="top-search-item-badge">เปิดหน้า</span></button>`).join('');
         }
-        if(r.items?.length){
-          html+=`<div class="top-search-head"><span>ข้อมูลในระบบ (${num(r.items.length)})</span><span>คลิกเพื่อดูรายละเอียด</span></div>`+r.items.map(it=>`<button type="button" class="top-search-item" data-smod="${esc(it.module)}" data-sid="${esc(it.id)}"><span class="top-search-item-icon">${icons[it.module]||'•'}</span><div class="top-search-item-body"><div class="top-search-item-title">${esc(it.title)}</div><div class="top-search-item-sub">${esc(it.subtitle||it.id)}</div></div><span class="top-search-item-badge">${esc(it.module_label)}</span></button>`).join('');
+        if(items.length){
+          html+=`<div class="top-search-head"><span>ข้อมูลในระบบ (${num(items.length)})</span><span>กด Enter หรือคลิกเพื่อเปิด</span></div>`+items.map(it=>`<button type="button" class="top-search-item" data-smod="${esc(it.module)}" data-sid="${esc(it.id)}"><span class="top-search-item-icon">${icons[it.module]||'•'}</span><div class="top-search-item-body"><div class="top-search-item-title">${esc(it.title)}</div><div class="top-search-item-sub">${esc(it.subtitle||it.id)}</div></div><span class="top-search-item-badge">${esc(it.module_label)}</span></button>`).join('');
         }
         box.innerHTML=html;
         box.classList.remove('hidden');
         wireResultClicks(box);
-      }catch(e){hide();}
+        return lastSearch;
+      }catch(e){hide();return null;}
+    };
+    const jumpToSearchResult=(mod,q,recordId='')=>{
+      hide();input.value='';input.blur();
+      state.module=mod;
+      state.page=1;
+      state.q=state.modules[mod]?q:'';
+      state.status='';
+      state.dateFrom='';state.dateTo='';state.datePreset='all';
+      history.pushState({module:mod},'',`?module=${encodeURIComponent(mod)}`);
+      makeNav();closeSidebar();render();
+      if(recordId)setTimeout(()=>viewRecord(mod,recordId),100);
     };
     aiBtn?.addEventListener('click',e=>{
       e.stopPropagation();
@@ -5146,7 +5161,7 @@ Remove-Item Env:CRM_BACKUP_PASSWORD</pre>
     input.addEventListener('focus',()=>{const q=input.value.trim();if(!q)renderQuickNav();else runSearch(q);});
     input.addEventListener('input',()=>{
       clearTimeout(timer);clearTimeout(aiTimer);const q=input.value.trim();
-      if(!q){renderQuickNav();return;}
+      if(!q){lastSearch={q:'',items:[],fuzzyMods:[]};renderQuickNav();return;}
       timer=setTimeout(()=>runSearch(q),180);
     });
     input.addEventListener('keydown',async e=>{
@@ -5155,6 +5170,22 @@ Remove-Item Env:CRM_BACKUP_PASSWORD</pre>
         const q=input.value.trim();if(!q)return;
         e.preventDefault();
         clearTimeout(timer);clearTimeout(aiTimer);
+        const res=(lastSearch.q===q)?lastSearch:(await runSearch(q));
+        if(res?.items?.length===1){
+          const rec=res.items[0];
+          jumpToSearchResult(rec.module,q,rec.id);
+          return;
+        }
+        if(res?.items?.length>1){
+          const top=res.items[0];
+          jumpToSearchResult(top.module,q);
+          return;
+        }
+        if(res?.fuzzyMods?.length){
+          const mod=res.fuzzyMods[0];
+          jumpToSearchResult(mod.module,'');
+          return;
+        }
         await runAiSearch(q,true);
       }
     });
