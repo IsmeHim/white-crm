@@ -93,7 +93,8 @@ final class Api {
                     }
                     $contactsMap=[];
                     if($module==='donations'){
-                        foreach($this->store->summaries('contacts') as $c)$contactsMap[$c['id']]=$c;
+                        $cIds=array_values(array_filter(array_column($r['items'],'contact_id')));
+                        $contactsMap=$this->store->summariesByIds('contacts',$cIds);
                     }
                     $items=array_map(function($x) use ($module,$hadeeyaNames,$contactsMap){
                         if($module==='stock_lots'){
@@ -199,6 +200,18 @@ final class Api {
                 if(isset($_GET[$field])&&$_GET[$field]!=='')$filter[$field]=(string)$_GET[$field];
             }
             $r=$this->store->listing($module,(string)($_GET['q']??''),$filter,(int)($_GET['page']??1),(int)($_GET['limit']??20));
+            if(in_array($module,['donations','feedback'],true) && !empty($r['items'])){
+                $cIds=array_values(array_filter(array_column($r['items'],'contact_id')));
+                $cMap=$this->store->summariesByIds('contacts',$cIds);
+                foreach($r['items'] as &$row){
+                    $cid=(string)($row['contact_id']??'');
+                    if($cid!=='' && isset($cMap[$cid])){
+                        $row['contact_name']=(string)($cMap[$cid]['name']??'');
+                        $row['contact_phone']=(string)($cMap[$cid]['phone']??'');
+                    }
+                }
+                unset($row);
+            }
             crm_json($r);
         }
         if($method!=='POST')crm_json(['error'=>'Method not allowed'],405);
@@ -770,8 +783,13 @@ final class Api {
         return $this->store->cached($cacheKey,60,function() use ($dateFrom,$dateTo){
             $counts=[];foreach(['contacts','campaigns','donations','hadeeya','stock_lots','shipments','tasks','feedback'] as $k)$counts[$k]=$this->store->count($k);
 
+            $donRows=iterator_to_array($this->store->summaries('donations'),false);
+            $donContactIds=[];
+            foreach($donRows as $d){
+                if(!empty($d['contact_id']))$donContactIds[]=(string)$d['contact_id'];
+            }
             $contactProvinces=[];
-            foreach($this->store->summaries('contacts') as $con){
+            foreach($this->store->summariesByIds('contacts',$donContactIds) as $cid=>$con){
                 $prov=trim((string)($con['province']??''));
                 if($prov!=='' ){
                     $det=Schema::detectProvince($prov);
@@ -779,7 +797,7 @@ final class Api {
                 } elseif (!empty($con['address'])) {
                     $prov=Schema::detectProvince((string)$con['address']);
                 }
-                $contactProvinces[$con['id']]=$prov;
+                $contactProvinces[$cid]=$prov;
             }
 
             $receiverMap=[];
@@ -806,7 +824,7 @@ final class Api {
             $regionLabels=Schema::regionLabels();
             $channelLabels=['bank'=>'โอนเงินธนาคาร / QR','cash'=>'เงินสด','other'=>'ช่องทางอื่น ๆ'];
 
-            foreach($this->store->summaries('donations') as $d){
+            foreach($donRows as $d){
                 $dDate=substr((string)(($d['donated_at']??'')!==''?$d['donated_at']:($d['created_at']??'')),0,10);
                 if($dateFrom!=='' && ($dDate===''||$dDate<$dateFrom))continue;
                 if($dateTo!=='' && ($dDate===''||$dDate>$dateTo))continue;
@@ -1039,8 +1057,13 @@ final class Api {
 
         $cacheKey='wallboard-v2-'.$campaignId.'-'.$scope.'-'.$todayLocal;
         $payload=$this->store->cached($cacheKey,5,function() use ($campaignId,$scope,$todayLocal){
+            $donRows=iterator_to_array($this->store->summaries('donations'),false);
+            $donContactIds=[];
+            foreach($donRows as $d){
+                if(!empty($d['contact_id']))$donContactIds[]=(string)$d['contact_id'];
+            }
             $contacts=[];
-            foreach($this->store->summaries('contacts') as $con){
+            foreach($this->store->summariesByIds('contacts',$donContactIds) as $cidKey=>$con){
                 $prov=trim((string)($con['province']??''));
                 if($prov!==''){
                     $det=Schema::detectProvince($prov);
@@ -1048,7 +1071,7 @@ final class Api {
                 } elseif(!empty($con['address'])){
                     $prov=Schema::detectProvince((string)$con['address']);
                 }
-                $contacts[$con['id']]=[
+                $contacts[$cidKey]=[
                     'name'=>(string)($con['name']??''),
                     'phone'=>(string)($con['phone']??''),
                     'province'=>$prov,
@@ -1084,7 +1107,7 @@ final class Api {
             $pendingSatang=0;$pendingCount=0;
             $donors=[];$provAgg=[];$confirmedList=[];
 
-            foreach($this->store->summaries('donations') as $d){
+            foreach($donRows as $d){
                 $cid=(string)($d['campaign_id']??'');
                 if($campaignId!=='all' && $cid!==$campaignId)continue;
 
@@ -1412,11 +1435,22 @@ final class Api {
             crm_json(['found'=>false,'phone_formatted'=>Schema::formatPhone($rawPhone)]);
         }
         $found=null;
-        foreach($this->store->summaries('contacts') as $c){
+        $tail=substr($digits,-8);
+        $cand=$this->store->listing('contacts',$tail,[],1,30);
+        foreach($cand['items'] as $c){
             $cDigits=preg_replace('/\D+/','',(string)($c['phone']??''))??'';
             if($cDigits!==''&&($cDigits===$digits||str_ends_with($cDigits,$digits)||str_ends_with($digits,$cDigits))){
                 $found=$this->store->read('contacts',$c['id']);
                 break;
+            }
+        }
+        if(!$found){
+            foreach($this->store->summaries('contacts') as $c){
+                $cDigits=preg_replace('/\D+/','',(string)($c['phone']??''))??'';
+                if($cDigits!==''&&($cDigits===$digits||str_ends_with($cDigits,$digits)||str_ends_with($digits,$cDigits))){
+                    $found=$this->store->read('contacts',$c['id']);
+                    break;
+                }
             }
         }
         if(!$found||!empty($found['deleted_at'])){
@@ -1599,14 +1633,15 @@ final class Api {
         }
 
         $donations = [];
+        $donContactIds = [];
         foreach ($this->store->summaries('donations') as $d) {
             $donations[$d['id']] = $d;
+            if (!empty($d['contact_id'])) {
+                $donContactIds[] = (string)$d['contact_id'];
+            }
         }
 
-        $contacts = [];
-        foreach ($this->store->summaries('contacts') as $c) {
-            $contacts[$c['id']] = $c;
-        }
+        $contacts = $this->store->summariesByIds('contacts', $donContactIds);
 
         $now = crm_now();
         $updated = [];
@@ -2285,8 +2320,6 @@ final class Api {
         $dateTo=isset($_GET['date_to'])&&preg_match('/^\d{4}-\d\d-\d\d$/',(string)$_GET['date_to'])?(string)$_GET['date_to']:'';
         $queue=trim((string)($_GET['queue']??''));
 
-        $contacts=[];
-        foreach($this->store->summaries('contacts') as $c)$contacts[$c['id']]=$c;
         $hadeeyas=[];
         foreach($this->store->summaries('hadeeya') as $h)$hadeeyas[$h['id']]=$h;
         $campaigns=[];
@@ -2294,12 +2327,16 @@ final class Api {
 
         $donationsById=[];
         $donationsByContact=[];
+        $neededConIds=[];
         $donList=iterator_to_array($this->store->summaries('donations'),false);
         usort($donList,fn($a,$b)=>strcmp((string)($b['created_at']??''),(string)($a['created_at']??'')));
         foreach($donList as $d){
             $donationsById[$d['id']]=$d;
             $cid=(string)($d['contact_id']??'');
-            if($cid!=='')$donationsByContact[$cid][]=$d;
+            if($cid!==''){
+                $donationsByContact[$cid][]=$d;
+                $neededConIds[]=$cid;
+            }
         }
 
         $shipments=iterator_to_array($this->store->summaries('shipments'),false);
@@ -2313,6 +2350,10 @@ final class Api {
         }
 
         $rawTasks=iterator_to_array($this->store->summaries('tasks'),false);
+        foreach($rawTasks as $rt){
+            if(!empty($rt['contact_id']))$neededConIds[]=(string)$rt['contact_id'];
+        }
+        $contacts=$this->store->summariesByIds('contacts',$neededConIds);
         usort($rawTasks,function($a,$b){
             $ar=str_contains((string)($a['title']??''),'พัสดุตีกลับ')?1:0;
             $br=str_contains((string)($b['title']??''),'พัสดุตีกลับ')?1:0;
@@ -3032,8 +3073,6 @@ final class Api {
         $now=crm_now();
         $actorId=$this->auth->current()['id']??'';
 
-        $contacts=[];
-        foreach($this->store->summaries('contacts') as $c)$contacts[$c['id']]=$c;
         $hadeeyas=[];
         foreach($this->store->summaries('hadeeya') as $h)$hadeeyas[$h['id']]=$h['name']??'';
 
@@ -3070,7 +3109,12 @@ final class Api {
         $donations=iterator_to_array($this->store->summaries('donations'),false);
         usort($donations,fn($a,$b)=>strcmp((string)($b['created_at']??''),(string)($a['created_at']??'')));
         $donMap=[];
-        foreach($donations as $d)$donMap[$d['id']]=$d;
+        $neededConIds=[];
+        foreach($donations as $d){
+            $donMap[$d['id']]=$d;
+            if(!empty($d['contact_id']))$neededConIds[]=(string)$d['contact_id'];
+        }
+        $contacts=$this->store->summariesByIds('contacts',$neededConIds);
 
         $changes=[];
         $createdCount=0;
@@ -3184,8 +3228,8 @@ final class Api {
         if(!$items){
             throw new InvalidArgumentException('ไม่พบข้อมูลสำหรับนำเข้า กรุณาตรวจสอบไฟล์หรือข้อความที่วาง');
         }
-        if(count($items)>1000){
-            throw new InvalidArgumentException('จำนวนต่อรอบเกิน 1,000 รายการ กรุณานำเข้าผ่านหน้าจอเว็บเพื่อให้ระบบแบ่งชุดอัตโนมัติ');
+        if(count($items)>3000){
+            throw new InvalidArgumentException('จำนวนต่อรอบเกิน 3,000 รายการ กรุณานำเข้าผ่านหน้าจอเว็บเพื่อให้ระบบแบ่งชุดอัตโนมัติ');
         }
 
         $stats=Importer::importContacts($this->store,$items,$actorId,$mode,$defaultType,$defaultTag);

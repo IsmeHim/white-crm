@@ -15,6 +15,9 @@ final class Importer {
      * 4. CSV / TSV with header row
      */
     public static function parseRaw(string $raw): array {
+        @ini_set('memory_limit', '1024M');
+        @set_time_limit(300);
+
         if (str_starts_with($raw, "PK\x03\x04") || str_starts_with($raw, "PK\x05\x06")) {
             return self::parseZipBytes($raw);
         }
@@ -29,6 +32,9 @@ final class Importer {
         if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
             if (array_is_list($decoded)) {
                 return array_values(array_filter($decoded, 'is_array'));
+            }
+            if (isset($decoded['groups']) && is_array($decoded['groups']) && array_is_list($decoded['groups'])) {
+                return self::flattenGroupedExport($decoded['groups']);
             }
             foreach (['items', 'records', 'data', 'contacts', 'families'] as $wrapKey) {
                 if (isset($decoded[$wrapKey]) && is_array($decoded[$wrapKey]) && array_is_list($decoded[$wrapKey])) {
@@ -239,13 +245,152 @@ final class Importer {
         return $rows;
     }
 
+    private static function flattenGroupedExport(array $groups): array {
+        $out = [];
+        foreach ($groups as $g) {
+            if (!is_array($g)) continue;
+            $groupTel = (string)($g['tel'] ?? '');
+            $addresses = isset($g['addresses']) && is_array($g['addresses']) ? $g['addresses'] : [];
+            $legacyList = isset($g['legacy_records']) && is_array($g['legacy_records']) ? $g['legacy_records'] : [];
+            $families = isset($g['families']) && is_array($g['families']) ? $g['families'] : [];
+
+            $pickBestAddr = static function (string $famId, array $famRow) use ($addresses, $legacyList): array {
+                $best = null;
+                foreach ($addresses as $a) {
+                    if (!is_array($a) || (string)($a['is_deleted'] ?? '0') === '1') continue;
+                    $hasData = trim((string)($a['address'] ?? '')) !== ''
+                        || trim((string)($a['province'] ?? '')) !== ''
+                        || trim((string)($a['ampor'] ?? '')) !== ''
+                        || trim((string)($a['tambon'] ?? '')) !== '';
+                    if (!$hasData) continue;
+                    $sameFam = ($famId !== '' && (string)($a['family_id'] ?? '') === $famId);
+                    $isMain  = ((string)($a['main_address'] ?? '') === '1');
+                    if ($sameFam && $isMain) {
+                        $best = $a;
+                        break;
+                    }
+                    if ($best === null || ($sameFam && (string)($best['family_id'] ?? '') !== $famId) || ($isMain && (string)($best['main_address'] ?? '') !== '1')) {
+                        $best = $a;
+                    }
+                }
+                if ($best !== null) {
+                    return $best;
+                }
+                $famHasAddr = trim((string)($famRow['address'] ?? '')) !== ''
+                    || trim((string)($famRow['province'] ?? '')) !== ''
+                    || trim((string)($famRow['ampor'] ?? '')) !== ''
+                    || trim((string)($famRow['tambon'] ?? '')) !== '';
+                if ($famHasAddr) {
+                    return $famRow;
+                }
+                if (!empty($legacyList[0]) && is_array($legacyList[0])) {
+                    return $legacyList[0];
+                }
+                return $famRow;
+            };
+
+            if ($families) {
+                foreach ($families as $fam) {
+                    if (!is_array($fam)) continue;
+                    $fid = trim((string)($fam['id'] ?? ''));
+                    $addrSrc = $pickBestAddr($fid, $fam);
+                    $legName = (!empty($legacyList[0]['name']) && is_string($legacyList[0]['name'])) ? $legacyList[0]['name'] : '';
+                    $out[] = [
+                        'source_id'    => $fid,
+                        'name'         => trim((string)($fam['name'] ?? '')) !== '' ? $fam['name'] : $legName,
+                        'tel'          => trim((string)($fam['tel'] ?? '')) !== '' ? $fam['tel'] : $groupTel,
+                        'email'        => $fam['email'] ?? '',
+                        'job'          => $fam['job'] ?? '',
+                        'dob_str'      => $fam['dob'] ?? '',
+                        'created_date' => $fam['created_date'] ?? '',
+                        'address'      => [
+                            'address'         => $addrSrc['address'] ?? '',
+                            'subdistrictText' => $addrSrc['tambon'] ?? ($addrSrc['subdistrictText'] ?? ''),
+                            'districtText'    => $addrSrc['ampor'] ?? ($addrSrc['districtText'] ?? ''),
+                            'provinceText'    => $addrSrc['province'] ?? ($addrSrc['provinceText'] ?? ''),
+                            'zipcodeText'     => $addrSrc['zipcode'] ?? ($addrSrc['zipcodeText'] ?? ''),
+                        ],
+                    ];
+                }
+            } elseif (!empty($legacyList[0]) && is_array($legacyList[0])) {
+                $leg = $legacyList[0];
+                $addrSrc = $pickBestAddr('', $leg);
+                $out[] = [
+                    'source_id'    => (string)($leg['id'] ?? ''),
+                    'name'         => $leg['name'] ?? '',
+                    'tel'          => trim((string)($leg['tel'] ?? '')) !== '' ? $leg['tel'] : $groupTel,
+                    'created_date' => $leg['created_date'] ?? '',
+                    'address'      => [
+                        'address'         => $addrSrc['address'] ?? '',
+                        'subdistrictText' => $addrSrc['tambon'] ?? '',
+                        'districtText'    => $addrSrc['ampor'] ?? '',
+                        'provinceText'    => $addrSrc['province'] ?? '',
+                        'zipcodeText'     => $addrSrc['zipcode'] ?? '',
+                    ],
+                ];
+            }
+        }
+        return $out;
+    }
+
     private static function cleanToken(mixed $v, bool $rejectNumericCode = false): string {
         if (!is_scalar($v)) return '';
-        $s = trim((string)$v);
+        $s = str_replace("\xC2\xA0", ' ', (string)$v);
+        $s = trim($s);
         if ($s === '' || $s === '-' || $s === '--' || $s === 'null' || $s === 'undefined') return '';
         if (preg_match('/^(--|เลือก|ไม่ระบุ|select)/iu', $s)) return '';
         if ($rejectNumericCode && preg_match('/^\d+$/', $s)) return '';
         return preg_replace('/\s+/u', ' ', $s) ?? $s;
+    }
+
+    /**
+     * Extract a real Thai or international phone number, rejecting dummy placeholders (000000, 010101, etc.).
+     * Returns [formattedPhone, extraPhoneNote].
+     */
+    private static function extractCleanPhone(string $rawTelStr): array {
+        if ($rawTelStr === '') return ['', ''];
+        $cleaned = ltrim($rawTelStr, ". \t\n\r\0\x0B");
+        if ($cleaned === '') return ['', ''];
+
+        // Fix accidental double leading zero on 11-digit Thai mobile: 00[689]XXXXXXXX -> 0[689]XXXXXXXX
+        $onlyDigits = preg_replace('/\D+/', '', $cleaned) ?? '';
+        if (strlen($onlyDigits) === 11 && preg_match('/^00[689]\d{8}$/', $onlyDigits)) {
+            return [Schema::formatPhone(substr($onlyDigits, 1)), ''];
+        }
+
+        // International number 00[1-9]... (>= 11 digits) or +[1-9]...
+        if (preg_match('/^(00[1-9]\d{8,14}|\+[1-9]\d{7,14})$/', $onlyDigits !== '' && str_starts_with($cleaned, '+') ? ('+' . $onlyDigits) : $onlyDigits)) {
+            return [mb_substr($cleaned, 0, 30), ''];
+        }
+
+        // Reject obvious dummy placeholder digit strings (all zeros, 01..., <9 digits, 0123456789)
+        if ($onlyDigits !== '') {
+            if (preg_match('/^0+$/', $onlyDigits) || strlen($onlyDigits) < 9 || str_starts_with($onlyDigits, '00') || str_starts_with($onlyDigits, '01') || str_starts_with($onlyDigits, '012345')) {
+                return ['', ''];
+            }
+        }
+
+        // Standard Thai mobile (06, 08, 09) or landline (02, 03, 04, 05, 07)
+        if (preg_match_all('/0[2-9][\d\- ]{7,11}/', $cleaned, $matches) && !empty($matches[0])) {
+            $validFound = [];
+            foreach ($matches[0] as $cand) {
+                $d = preg_replace('/\D+/', '', $cand) ?? '';
+                if ((str_starts_with($d, '02') || preg_match('/^0[3457]/', $d)) && strlen($d) === 9) {
+                    $validFound[] = Schema::formatPhone($d);
+                } elseif (preg_match('/^0[689]/', $d) && strlen($d) === 10) {
+                    $validFound[] = Schema::formatPhone($d);
+                } elseif (strlen($d) >= 9 && strlen($d) <= 10) {
+                    $validFound[] = Schema::formatPhone($d);
+                }
+            }
+            $validFound = array_values(array_unique($validFound));
+            if ($validFound) {
+                $extra = count($validFound) > 1 ? ('เบอร์สำรอง: ' . implode(', ', array_slice($validFound, 1))) : '';
+                return [$validFound[0], $extra];
+            }
+        }
+
+        return ['', ''];
     }
 
     /**
@@ -260,9 +405,9 @@ final class Importer {
         // 1. Legacy ID / Source ID
         $legacyId = self::cleanToken($raw['legacy_id'] ?? $raw['รหัสระบบเก่า'] ?? '');
         if ($legacyId === '') {
-            $srcId = self::cleanToken($raw['source_id'] ?? '');
-            if ($srcId !== '') {
-                $legacyId = 'WC-' . $srcId;
+            $srcId = self::cleanToken($raw['source_id'] ?? ($raw['id'] ?? ''));
+            if ($srcId !== '' && !str_starts_with($srcId, 'con_')) {
+                $legacyId = str_starts_with($srcId, 'WC-') ? $srcId : ('WC-' . $srcId);
             } elseif (!empty($metaObj['url']) && preg_match('#/family/edit/(\d+)#', (string)$metaObj['url'], $m)) {
                 $legacyId = 'WC-' . $m[1];
             }
@@ -288,34 +433,10 @@ final class Importer {
             ?? $raw['เบอร์โทร']
             ?? '';
         $rawTelStr = self::cleanToken($rawTel);
-        $phone = '';
+        [$phone, $extraPhoneNote] = self::extractCleanPhone($rawTelStr);
         $extraNotes = [];
-
-        if ($rawTelStr !== '') {
-            if (preg_match_all('/0\d[\d\- ]{7,12}/', $rawTelStr, $matches) && !empty($matches[0])) {
-                $primaryDigits = preg_replace('/\D+/', '', $matches[0][0]) ?? '';
-                if (strlen($primaryDigits) >= 9 && strlen($primaryDigits) <= 10) {
-                    $phone = Schema::formatPhone($primaryDigits);
-                } else {
-                    $phone = Schema::formatPhone(trim($matches[0][0]));
-                }
-                if (count($matches[0]) > 1) {
-                    $others = array_slice(array_map('trim', $matches[0]), 1);
-                    $extraNotes[] = 'เบอร์สำรอง: ' . implode(', ', $others);
-                }
-            } elseif (preg_match('/^[0-9+() \-.]{5,30}$/D', $rawTelStr)) {
-                $phone = Schema::formatPhone($rawTelStr);
-            } else {
-                $extraNotes[] = 'โทรศัพท์: ' . $rawTelStr;
-            }
-        }
-
-        // Skip completely blank records (neither name nor phone)
-        if ($name === '' && $phone === '') {
-            return null;
-        }
-        if ($name === '') {
-            $name = 'ไม่ระบุชื่อ (' . $phone . ')';
+        if ($extraPhoneNote !== '') {
+            $extraNotes[] = $extraPhoneNote;
         }
 
         // 4. Email
@@ -329,16 +450,17 @@ final class Importer {
             }
         }
 
-        // 5. Address & Province
+        // 5. Address & Province (also supports flat tambon / ampor)
         $fullAddress = '';
         $province = '';
 
-        if ($addrObj !== null) {
-            $line = self::cleanToken($addrObj['address'] ?? '');
-            $sub  = self::cleanToken(($addrObj['subdistrictText'] ?? '') !== '' ? $addrObj['subdistrictText'] : ($addrObj['subdistrict'] ?? ''), true);
-            $dist = self::cleanToken(($addrObj['districtText'] ?? '') !== '' ? $addrObj['districtText'] : ($addrObj['district'] ?? ''), true);
-            $prov = self::cleanToken(($addrObj['provinceText'] ?? '') !== '' ? $addrObj['provinceText'] : ($addrObj['province'] ?? ''), true);
-            $zip  = self::cleanToken(($addrObj['zipcodeText'] ?? '') !== '' ? $addrObj['zipcodeText'] : ($addrObj['zipcode'] ?? ''));
+        if ($addrObj !== null || isset($raw['tambon']) || isset($raw['ampor'])) {
+            $srcAddr = $addrObj ?? $raw;
+            $line = self::cleanToken($srcAddr['address'] ?? '');
+            $sub  = self::cleanToken(($srcAddr['subdistrictText'] ?? '') !== '' ? $srcAddr['subdistrictText'] : (($srcAddr['tambon'] ?? '') !== '' ? $srcAddr['tambon'] : ($srcAddr['subdistrict'] ?? '')), true);
+            $dist = self::cleanToken(($srcAddr['districtText'] ?? '') !== '' ? $srcAddr['districtText'] : (($srcAddr['ampor'] ?? '') !== '' ? $srcAddr['ampor'] : ($srcAddr['district'] ?? '')), true);
+            $prov = self::cleanToken(($srcAddr['provinceText'] ?? '') !== '' ? $srcAddr['provinceText'] : ($srcAddr['province'] ?? ''), true);
+            $zip  = self::cleanToken(($srcAddr['zipcodeText'] ?? '') !== '' ? $srcAddr['zipcodeText'] : ($srcAddr['zipcode'] ?? ''));
 
             if ($prov !== '') {
                 $normProv = Schema::detectProvince($prov);
@@ -387,6 +509,23 @@ final class Importer {
             }
         }
 
+        // Rescue valid phone from address text if primary phone was blank/dummy
+        if ($phone === '' && $fullAddress !== '') {
+            [$rescuedPhone, ] = self::extractCleanPhone($fullAddress);
+            if ($rescuedPhone !== '') {
+                $phone = $rescuedPhone;
+            }
+        }
+
+        // Skip completely blank/junk records (no name, no valid phone, no street address)
+        $hasStreetAddr = ($addrObj !== null ? self::cleanToken($addrObj['address'] ?? '') !== '' : $fullAddress !== '');
+        if ($name === '' && $phone === '' && !$hasStreetAddr) {
+            return null;
+        }
+        if ($name === '') {
+            $name = $phone !== '' ? ('ไม่ระบุชื่อ (' . $phone . ')') : ('ผู้บริจาค (' . ($legacyId !== '' ? $legacyId : 'ไม่ระบุชื่อ') . ')');
+        }
+
         // 6. Personal extras -> notes
         if (isset($personal['gender'])) {
             if (is_array($personal['gender']) && !empty($personal['gender']['checked'])) {
@@ -404,10 +543,15 @@ final class Importer {
             if (($d !== '' && $d !== '0') || ($m !== '' && $m !== '0') || ($y !== '' && $y !== '0')) {
                 $extraNotes[] = 'วันเกิด: ' . implode('/', array_filter([$d ?: '-', $m ?: '-', $y ?: '-']));
             }
+        } elseif (!empty($raw['dob_str']) && is_string($raw['dob_str']) && !str_starts_with((string)$raw['dob_str'], '0000-00-00')) {
+            $extraNotes[] = 'วันเกิด: ' . self::cleanToken($raw['dob_str']);
         }
         $job = self::cleanToken($personal['job'] ?? $raw['job'] ?? '');
         if ($job !== '') {
             $extraNotes[] = 'อาชีพ: ' . $job;
+        }
+        if (!empty($raw['created_date']) && is_string($raw['created_date']) && !str_starts_with($raw['created_date'], '0000-00-00')) {
+            $extraNotes[] = 'บันทึกในระบบเดิม: ' . substr(trim($raw['created_date']), 0, 10);
         }
         $rawNotes = self::cleanToken($raw['notes'] ?? $raw['note'] ?? $raw['หมายเหตุ'] ?? '');
         if ($rawNotes !== '') {
@@ -458,6 +602,9 @@ final class Importer {
         string $defaultType = 'donor',
         string $defaultTag = ''
     ): array {
+        @ini_set('memory_limit', '1024M');
+        @set_time_limit(300);
+
         $mode = in_array($mode, ['upsert', 'skip_existing', 'create_all'], true) ? $mode : 'upsert';
         $now = crm_now();
 
@@ -485,6 +632,27 @@ final class Importer {
         // Track changes within this batch so duplicate rows inside the SAME file don't collide
         $pendingRecords = [];
         $pendingExpectedVer = [];
+
+        // Flush in chunks of 1,500 inside SQLite transactions to keep memory low and throughput high
+        $flushPending = static function () use ($store, &$pendingRecords, &$pendingExpectedVer): void {
+            if (!$pendingRecords) return;
+            $batch = [];
+            foreach ($pendingRecords as $cid => $rec) {
+                $change = [
+                    'collection' => 'contacts',
+                    'id'         => $cid,
+                    'record'     => $rec,
+                    'summary'    => Schema::summary('contacts', $rec),
+                ];
+                if (isset($pendingExpectedVer[$cid])) {
+                    $change['expected_version'] = $pendingExpectedVer[$cid];
+                }
+                $batch[] = $change;
+            }
+            $store->transact($batch);
+            $pendingRecords = [];
+            $pendingExpectedVer = [];
+        };
 
         foreach ($rawItems as $rawItem) {
             if (!is_array($rawItem)) {
@@ -515,7 +683,6 @@ final class Importer {
                     continue;
                 }
 
-                // Upsert existing record
                 if (isset($pendingRecords[$matchedId])) {
                     $existing = $pendingRecords[$matchedId];
                 } else {
@@ -553,6 +720,7 @@ final class Importer {
                     $pendingRecords[$matchedId] = $existing;
                     if ($legKey !== '') $byLegacyId[$legKey] = $matchedId;
                     if (strlen($pDigits) >= 9) $byPhoneDigits[$pDigits] = $matchedId;
+                    if (count($pendingRecords) >= 1500) $flushPending();
                     continue;
                 }
             }
@@ -572,31 +740,10 @@ final class Importer {
             if ($legKey !== '') $byLegacyId[$legKey] = $newId;
             if (strlen($pDigits) >= 9) $byPhoneDigits[$pDigits] = $newId;
             $created++;
+            if (count($pendingRecords) >= 1500) $flushPending();
         }
 
-        // Persist in chunks of 300 inside SQLite transactions
-        if ($pendingRecords) {
-            $batch = [];
-            foreach ($pendingRecords as $cid => $rec) {
-                $change = [
-                    'collection' => 'contacts',
-                    'id'         => $cid,
-                    'record'     => $rec,
-                    'summary'    => Schema::summary('contacts', $rec),
-                ];
-                if (isset($pendingExpectedVer[$cid])) {
-                    $change['expected_version'] = $pendingExpectedVer[$cid];
-                }
-                $batch[] = $change;
-                if (count($batch) >= 300) {
-                    $store->transact($batch);
-                    $batch = [];
-                }
-            }
-            if ($batch) {
-                $store->transact($batch);
-            }
-        }
+        $flushPending();
 
         return [
             'created'           => $created,
@@ -729,6 +876,9 @@ final class Importer {
      * Uses non-blocking flock so concurrent browser tabs + CLI never process the same file twice.
      */
     public static function scanWatchFolder(Store $store, string $actorId = 'auto_watch', bool $forceImmediate = false): array {
+        @ini_set('memory_limit', '1024M');
+        @set_time_limit(300);
+
         $base = $store->basePath();
         $inboxDir  = $base . '/imports/inbox';
         $doneDir   = $base . '/imports/done';
@@ -811,10 +961,12 @@ final class Importer {
 
                 try {
                     $items = self::parseRaw($raw);
+                    unset($raw);
                     if (!$items) {
                         throw new InvalidArgumentException('ไม่พบรายการข้อมูลที่อ่านได้ในไฟล์');
                     }
                     $st = self::importContacts($store, $items, $actorId, $mode, $defaultType, $defaultTag);
+                    unset($items);
 
                     $destPath = $doneDir . '/' . $stampPrefix . $origName;
                     if (!@rename($filePath, $destPath)) {
