@@ -1369,6 +1369,18 @@
       return `<div class="cell-stack"><div class="cell-stack-main">${money(value)}</div><div class="cell-stack-sub">${esc(dStr)}</div></div>`;
     }
     if(field?.type==='money')return `<strong>${money(value)}</strong>`;
+    if(module==='contacts' && column==='legacy_id'){
+      return `<span class="con-legacy-code">${esc(value)}</span>`;
+    }
+    if(module==='contacts' && column==='name'){
+      return `<span class="cell-trunc con-name" title="${esc(value)}">${esc(value)}</span>`;
+    }
+    if(module==='contacts' && column==='phone'){
+      return `<a class="con-phone-link" href="tel:${esc(value)}" title="คลิกเพื่อโทร">${esc(value)}</a>`;
+    }
+    if(module==='contacts' && column==='address'){
+      return `<span class="cell-trunc addr" title="${esc(value)}">${esc(value)}</span>`;
+    }
     if(module==='donations' && column==='campaign_id'){
       const cName=state.options.campaigns?.[value]||String(value).slice(0,23);
       return `<span class="cell-trunc" title="${esc(cName)}">${esc(cName)}</span>`;
@@ -1446,7 +1458,7 @@
       const isDone=row.status==='done'||row.status==='unreachable';
       return `<button type="button" class="btn ${isDone?'small ghost':'primary cc-open-btn'}" data-cc-open="${esc(row.id)}">${isDone?'แก้ไขข้อมูล':'📞 โทร / บันทึกผล'}</button>${delBtn}`;
     }
-    return `${quickActionBtn(m,row,canWrite)}<button class="btn small" data-view="${esc(row.id)}">${m==='contacts'?'♙ ดูโปรไฟล์ 360°':(m==='donations'?'ดู':'ดูข้อมูล')}</button>${canWrite?`<button class="btn small ghost" data-edit="${esc(row.id)}">แก้ไข</button>`:''}${delBtn}`;
+    return `${quickActionBtn(m,row,canWrite)}<button class="btn small" data-view="${esc(row.id)}">${m==='contacts'?'♙ โปรไฟล์ 360°':(m==='donations'?'ดู':'ดูข้อมูล')}</button>${canWrite?`<button class="btn small ghost" data-edit="${esc(row.id)}">แก้ไข</button>`:''}${delBtn}`;
   }
   async function updateQuickStatus(module,id,field,value,el=null){
     if(el)el.disabled=true;
@@ -1521,7 +1533,7 @@
       donationSummaryStrip+
       shipmentBatchBar+
       toolbarHtml+
-      `<section class="panel table-panel"><div class="table-header"><div><h3>${m==='tasks'?'คิวรายชื่อผู้บริจาค':'รายการทั้งหมด'}</h3><p>พบ ${num(r.total)} รายการ</p></div><span class="pill">หน้า ${num(r.page)} / ${num(r.pages)}</span></div><div class="table-wrap"><table class="${m==='donations'?'donations-table':(m==='tasks'?'tasks-table':'')}"><thead><tr>${m==='shipments'?`<th class="cell-check"><input type="checkbox" id="chk-all-shipments" class="chk-header" title="เลือกทั้งหมดในหน้านี้" aria-label="เลือกทั้งหมด"></th>`:''}${columns.map(col=>{const donHdr=m==='donations'?{contact_phone:'เบอร์โทร / ผู้บริจาค',campaign_id:'โครงการ',amount_satang:'ยอดบริจาค / วันที่',hadeeya_id:'รายการฮาดียะห์',hadeeya_status:'สถานะ'}[col]:(m==='tasks'?{cc_donor:'ผู้บริจาค / เบอร์โทร',cc_detail:'ยอดบริจาค & สิ่งที่ต้องถาม',cc_status:'สถานะ'}[col]:null);return `<th>${esc(donHdr||schema.fields[col]?.label||({created_at:'วันที่สร้าง',updated_at:'อัปเดต',contact_phone:'เบอร์โทรศัพท์'}[col]||col))}</th>`;}).join('')}<th>จัดการ</th></tr></thead><tbody>${r.items.length?r.items.map(row=>`<tr class="${m==='tasks'&&canWrite?'cc-clickable-row':''}" ${m==='tasks'&&canWrite?`data-cc-row="${esc(row.id)}"`:''}>${m==='shipments'?`<td class="cell-check"><input type="checkbox" class="chk-ship-row" data-id="${esc(row.id)}" data-status="${esc(row.status||'')}" aria-label="เลือกรายการ ${esc(row.id)}"></td>`:''}${columns.map((col,i)=>`<td class="${i===0?'cell-primary':''}">${humanValue(col,row[col],schema.fields[col],row,m,canWrite)}</td>`).join('')}<td><div class="table-actions">${rowActionButtons(m,row,canWrite,allowDelete)}</div></td></tr>`).join(''):`<tr><td colspan="${columns.length+1+(m==='shipments'?1:0)}"><div class="empty"><div class="empty-icon">${m==='tasks'?'✓':'☷'}</div><h3>${m==='tasks'?'ไม่มีสายค้างในคิวนี้':'ไม่พบข้อมูล'}</h3><p>${m==='tasks'?'ผู้บริจาคในหมวดนี้ได้รับการติดต่อครบเรียบร้อยแล้ว':'ลองค้นหาด้วยคำอื่น ปรับช่วงวันที่ หรือเพิ่มรายการใหม่'}</p></div></td></tr>`}</tbody></table></div><div class="table-footer"><span>${r.total?`แสดง ${(r.page-1)*20+1}–${Math.min(r.total,r.page*20)} จาก ${num(r.total)}`:'ไม่มีรายการ'}</span><div class="pagination"><button id="prev-page" class="btn small" ${r.page<=1?'disabled':''}>ก่อนหน้า</button><button id="next-page" class="btn small" ${r.page>=r.pages?'disabled':''}>ถัดไป</button></div></div></section>`;
+      `<section class="panel table-panel"><div class="table-header"><div><h3>${m==='tasks'?'คิวรายชื่อผู้บริจาค':'รายการทั้งหมด'}</h3><p>พบ ${num(r.total)} รายการ</p></div><span class="pill">หน้า ${num(r.page)} / ${num(r.pages)}</span></div><div class="table-wrap"><table class="${m==='donations'?'donations-table':(m==='tasks'?'tasks-table':(m==='contacts'?'contacts-table':''))}"><thead><tr>${m==='shipments'?`<th class="cell-check"><input type="checkbox" id="chk-all-shipments" class="chk-header" title="เลือกทั้งหมดในหน้านี้" aria-label="เลือกทั้งหมด"></th>`:''}${columns.map(col=>{const donHdr=m==='donations'?{contact_phone:'เบอร์โทร / ผู้บริจาค',campaign_id:'โครงการ',amount_satang:'ยอดบริจาค / วันที่',hadeeya_id:'รายการฮาดียะห์',hadeeya_status:'สถานะ'}[col]:(m==='tasks'?{cc_donor:'ผู้บริจาค / เบอร์โทร',cc_detail:'ยอดบริจาค & สิ่งที่ต้องถาม',cc_status:'สถานะ'}[col]:(m==='contacts'?{legacy_id:'รหัสสมาชิก',name:'ชื่อ-นามสกุล',phone:'เบอร์โทรศัพท์',province:'จังหวัด',address:'ที่อยู่จัดส่ง'}[col]:null));return `<th>${esc(donHdr||schema.fields[col]?.label||({created_at:'วันที่สร้าง',updated_at:'อัปเดต',contact_phone:'เบอร์โทรศัพท์'}[col]||col))}</th>`;}).join('')}<th>จัดการ</th></tr></thead><tbody>${r.items.length?r.items.map(row=>`<tr class="${m==='tasks'&&canWrite?'cc-clickable-row':''}" ${m==='tasks'&&canWrite?`data-cc-row="${esc(row.id)}"`:''}>${m==='shipments'?`<td class="cell-check"><input type="checkbox" class="chk-ship-row" data-id="${esc(row.id)}" data-status="${esc(row.status||'')}" aria-label="เลือกรายการ ${esc(row.id)}"></td>`:''}${columns.map((col,i)=>`<td class="${i===0?'cell-primary':''}">${humanValue(col,row[col],schema.fields[col],row,m,canWrite)}</td>`).join('')}<td><div class="table-actions">${rowActionButtons(m,row,canWrite,allowDelete)}</div></td></tr>`).join(''):`<tr><td colspan="${columns.length+1+(m==='shipments'?1:0)}"><div class="empty"><div class="empty-icon">${m==='tasks'?'✓':'☷'}</div><h3>${m==='tasks'?'ไม่มีสายค้างในคิวนี้':'ไม่พบข้อมูล'}</h3><p>${m==='tasks'?'ผู้บริจาคในหมวดนี้ได้รับการติดต่อครบเรียบร้อยแล้ว':'ลองค้นหาด้วยคำอื่น ปรับช่วงวันที่ หรือเพิ่มรายการใหม่'}</p></div></td></tr>`}</tbody></table></div><div class="table-footer"><span>${r.total?`แสดง ${(r.page-1)*20+1}–${Math.min(r.total,r.page*20)} จาก ${num(r.total)}`:'ไม่มีรายการ'}</span><div class="pagination"><button id="prev-page" class="btn small" ${r.page<=1?'disabled':''}>ก่อนหน้า</button><button id="next-page" class="btn small" ${r.page>=r.pages?'disabled':''}>ถัดไป</button></div></div></section>`;
     if(showDateFilter)wireDateFilterBar();
     $('[data-action="new"]')?.addEventListener('click',()=>openForm(m));
     $('[data-action="import-contacts"]')?.addEventListener('click',()=>openImportContactsModal());

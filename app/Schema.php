@@ -15,7 +15,7 @@ final class Schema {
                 'tags'=>['label'=>'แท็ก (คั่นด้วยจุลภาค)','type'=>'text','placeholder'=>'เช่น VIP, บริจาครายเดือน, รอมฎอน69'],
                 'notes'=>['label'=>'บันทึกเพิ่มเติม','type'=>'textarea','placeholder'=>'บันทึกข้อมูลสำคัญ เช่น เวลาที่สะดวกให้ติดต่อ หรือความต้องการพิเศษ…'],
                 'legacy_id'=>['label'=>'รหัสระบบเก่า (ถ้ามี)','type'=>'text','placeholder'=>'เช่น OLD-CON-00125 (เว้นว่างได้)'],
-            ],'columns'=>['name','phone','type','province','created_at']],
+            ],'columns'=>['legacy_id','name','phone','province','address']],
             'categories'=>['label'=>'หมวดหมู่โครงการ','icon'=>'tags','prefix'=>'cat','fields'=>[
                 'name'=>['label'=>'ชื่อหมวดหมู่','type'=>'text','required'=>true,'placeholder'=>'เช่น กองทุนสื่อศาสนา, ช่วยเหลือผู้ประสบภัย, สร้างมัสยิด'],
                 'description'=>['label'=>'รายละเอียดหมวดหมู่','type'=>'textarea','placeholder'=>'อธิบายขอบเขตหรือวัตถุประสงค์ของหมวดหมู่โครงการนี้…'],

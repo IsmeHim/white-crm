@@ -104,6 +104,14 @@ input:disabled,select:disabled,textarea:disabled{background:var(--bg);color:var(
 .cell-trunc.narrow{max-width:155px}
 .donations-table .status-pill-select{max-width:158px;font-size:11px;padding:2px 22px 2px 9px}
 .donations-table .table-actions .btn.small{padding:5px 9px;min-height:29px;font-size:11.5px}
+.contacts-table th,.contacts-table td{padding:11px 12px}
+.contacts-table .cell-primary{font-weight:600;color:var(--muted)}
+.con-legacy-code{white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:700;color:var(--muted);font-size:12.5px}
+.con-name{font-weight:750;color:var(--text);max-width:185px}
+.con-phone-link{white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:650;color:var(--text);text-decoration:none}
+.con-phone-link:hover{color:var(--accent-text);text-decoration:underline}
+.cell-trunc.addr{max-width:270px;color:var(--text)}
+.contacts-table .table-actions .btn.small{padding:5px 9px;min-height:29px;font-size:11.5px}
 html[data-theme=dark] .pill{background:#28394d;color:#e2ecf5;border:1px solid #3c516a}
 html[data-theme=dark] .pill.green{background:rgba(162,187,59,.24);color:#e5f7a3;border:1px solid rgba(185,214,70,.5)}
 html[data-theme=dark] .pill.yellow{background:rgba(245,196,69,.22);color:#ffe28a;border:1px solid rgba(245,196,69,.5)}
