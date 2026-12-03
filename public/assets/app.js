@@ -1329,7 +1329,7 @@
         }
         if(st==='no_answer')return `<span class="pill yellow">📵 โทรไม่ติด</span>`;
         if(st==='done')return `<span class="pill green">✓ เสร็จสิ้น</span>`;
-        if(st==='unreachable')return `<span class="pill red">⚠️ เบอร์ผิด/ติดต่อไม่ได้</span>`;
+        if(st==='unreachable')return `<span class="pill red">⚠️ เบอร์ผิด</span>`;
         return `<span class="pill yellow">📞 ยังไม่โทร</span>`;
       }
     }
@@ -1455,8 +1455,9 @@
     }
     if(m==='tasks'){
       if(!canWrite)return `<button class="btn small" data-view="${esc(row.id)}">ดูข้อมูล</button>`;
-      const isDone=row.status==='done'||row.status==='unreachable';
-      return `<button type="button" class="btn ${isDone?'small ghost':'primary cc-open-btn'}" data-cc-open="${esc(row.id)}">${isDone?'แก้ไขข้อมูล':'📞 โทร / บันทึกผล'}</button>${delBtn}`;
+      const isDone=row.status==='done';
+      const isWrong=row.status==='unreachable';
+      return `<button type="button" class="btn ${isDone?'small ghost':'primary cc-open-btn'}" data-cc-open="${esc(row.id)}">${isDone?'แก้ไขข้อมูล':(isWrong?'✏️ แก้เบอร์ / บันทึกผล':'📞 โทร / บันทึกผล')}</button>${delBtn}`;
     }
     return `${quickActionBtn(m,row,canWrite)}<button class="btn small" data-view="${esc(row.id)}">${m==='contacts'?'♙ โปรไฟล์ 360°':(m==='donations'?'ดู':'ดูข้อมูล')}</button>${canWrite?`<button class="btn small ghost" data-edit="${esc(row.id)}">แก้ไข</button>`:''}${delBtn}`;
   }
@@ -1495,6 +1496,7 @@
       ['open_all','📞 ต้องโทร',qc.open_all??0,''],
       ['returned','📦 พัสดุตีกลับ',qc.returned??0,(qc.returned>0?'danger':'')],
       ['retry','🔄 โทรซ้ำ / นัดโทรกลับ',qc.retry??0,''],
+      ['wrong_number','⚠️ เบอร์ผิด',qc.wrong_number??0,(qc.wrong_number>0?'danger':'')],
       ['done','✓ โทรเสร็จแล้ว',qc.done??0,'']
     ];
     const taskQueueBar=(m==='tasks')?`<div class="cc-top-bar">
@@ -1522,7 +1524,6 @@
       <div class="batch-bar-right">
         <button type="button" class="btn primary btn-batch-print" id="btn-batch-print" disabled title="เลือกรายการจากตารางแล้วสั่งพิมพ์พร้อมกัน">🖨 พิมพ์ใบปะหน้าชุดที่เลือก (<span id="batch-count-num">0</span>)</button>
         <button type="button" class="btn" id="btn-print-all-preparing" title="ดึงรายการที่สถานะ 'เตรียมจัดส่ง' ทั้งหมดในระบบมาพิมพ์ทันที">🏷 พิมพ์รายการค้างส่งทั้งหมดในระบบ</button>
-        ${canWrite?`<button type="button" class="btn" id="btn-import-tracking" title="นำเข้าเลขพัสดุจากไฟล์ CSV หรือคัดลอกจาก Excel ขนส่งเพื่ออัปเดตเป็นชุด">📥 นำเข้าเลขพัสดุ (CSV)</button>`:''}
       </div>
     </div>`:'';
     const pageDesc=m==='tasks'?'คลิกที่รายชื่อเพื่อโทรสอบถาม บันทึกที่อยู่จัดส่ง และเลือกของฮาดียะห์ได้ในหน้าต่างเดียว':'จัดการข้อมูลพร้อมระบบค้นหาและบันทึกประวัติการเปลี่ยนแปลง';
@@ -1639,10 +1640,6 @@
       $('#btn-print-all-preparing')?.addEventListener('click',()=>{
         openShippingLabels({preparing:1});
       });
-
-      $('#btn-import-tracking')?.addEventListener('click',()=>{
-        openBatchImportTrackingModal();
-      });
     }
   }
   async function openCallCenterModal(taskId,overrideDonationId='',draftOverride=null){
@@ -1689,22 +1686,55 @@
         ? `<div class="cc-return-alert"><strong>📦 พัสดุตีกลับ (ต้องโทรขอที่อยู่จัดส่งใหม่)</strong>${existingShip?.tracking_no?` · เลขพัสดุเดิม <strong>${esc(existingShip.tracking_no)}</strong>`:''}<br>กรุณาตรวจสอบและแก้ไขที่อยู่จัดส่งด้านล่าง เมื่อกดบันทึก ระบบจะปรับใบจัดส่งเดิมกลับเป็น <em>เตรียมจัดส่ง</em> เพื่อส่งใหม่อัตโนมัติ</div>`
         : '';
 
+      const isWrongNumCase=(task.status==='unreachable');
+      const avatarChar=esc((cName||'ผ').trim().slice(0,1));
+
       const html=`
         <div class="cc-hero-card">
           <div class="cc-hero-left">
-            <h4 id="cc-hero-name">${esc(cName||'ผู้บริจาค')}</h4>
-            <div class="cc-hero-meta">${donSummaryHtml}</div>
+            <div class="cc-hero-avatar">${avatarChar}</div>
+            <div class="cc-hero-info">
+              <div class="cc-hero-name-row">
+                <h4 id="cc-hero-name">${esc(cName||'ผู้บริจาค')}</h4>
+                ${isWrongNumCase?`<span class="pill red">⚠️ เบอร์ผิด</span>`:''}
+              </div>
+              <div class="cc-hero-meta">${donSummaryHtml}</div>
+            </div>
           </div>
-          ${cPhone?`<a class="cc-call-hero" id="cc-hero-tel" href="tel:${esc(cPhone)}">📞 ${esc(cPhone)}</a>`:`<span class="cc-tag warn">ไม่มีเบอร์โทร</span>`}
+          <div class="cc-hero-actions">
+            ${cPhone?`<a class="cc-call-hero" id="cc-hero-tel" href="tel:${esc(cPhone)}">📞 ${esc(cPhone)}</a>`:`<span class="cc-tag warn">ไม่มีเบอร์โทร</span>`}
+            ${contact?`<button type="button" class="btn small cc-edit-toggle" id="btn-cc-edit-recipient" title="แก้ไขชื่อ เบอร์โทร หรือจังหวัดผู้รับ">✎ แก้ชื่อ/เบอร์</button>`:''}
+          </div>
         </div>
         ${returnAlertHtml}
+
+        ${contact?`<div id="cc-recipient-extra" class="cc-recipient-drawer ${isWrongNumCase?'':'hidden'}">
+          <div class="cc-recipient-drawer-head">
+            <span>✎ แก้ไขข้อมูลผู้รับ</span>
+            <small class="muted">อัปเดตลงทะเบียนสมาชิกอัตโนมัติเมื่อบันทึก</small>
+          </div>
+          <div class="cc-inline-fields">
+            <label class="form-field">
+              <span class="field-title">ชื่อ-นามสกุลผู้รับ</span>
+              <input type="text" id="cc-con-name" value="${esc(cName)}" placeholder="ชื่อ-นามสกุล">
+            </label>
+            <label class="form-field">
+              <span class="field-title">เบอร์โทรศัพท์</span>
+              <input type="tel" id="cc-con-phone" value="${esc(cPhone)}" placeholder="08X-XXX-XXXX">
+            </label>
+            <label class="form-field">
+              <span class="field-title">จังหวัด</span>
+              <input type="text" id="cc-con-province" value="${esc(cProvince)}" placeholder="เช่น ปัตตานี">
+            </label>
+          </div>
+        </div>`:''}
 
         <div class="cc-quick-miss-bar">
           <span class="cc-quick-miss-label">ยังไม่ได้คุยสาย?</span>
           <div class="cc-quick-miss-btns">
-            <button type="button" class="btn small cc-btn-retry" id="btn-cc-no-answer">📵 ไม่รับสาย (ไว้โทรซ้ำ)</button>
+            <button type="button" class="btn small cc-btn-retry" id="btn-cc-no-answer">📵 ไม่รับสาย</button>
             <button type="button" class="btn small cc-btn-callback" id="btn-cc-toggle-callback">📅 นัดโทรกลับ</button>
-            <button type="button" class="btn small ghost" id="btn-cc-wrong-num">⚠️ เบอร์ผิด</button>
+            <button type="button" class="btn small cc-btn-wrong" id="btn-cc-wrong-num">⚠️ เบอร์ผิด</button>
           </div>
         </div>
 
@@ -1712,74 +1742,58 @@
           <div class="cc-callback-left">
             <span>📅 วันนัดโทรกลับ:</span>
             <input type="date" id="cc-callback-date" value="${esc(defaultCallbackDate)}" min="${esc(todayIso)}">
-            <button type="button" class="btn small ghost" data-cb-offset="1">พรุ่งนี้</button>
-            <button type="button" class="btn small ghost" data-cb-offset="3">+3 วัน</button>
+            <button type="button" class="btn small" data-cb-offset="1">พรุ่งนี้</button>
+            <button type="button" class="btn small" data-cb-offset="3">+3 วัน</button>
           </div>
           <button type="button" class="btn small primary" id="btn-cc-confirm-callback">✓ บันทึกวันนัด</button>
         </div>
 
         <form id="cc-resolve-form" novalidate>
           <div class="cc-step-box">
-            ${donation?`<div>
-              <div class="cc-step-label"><span>1. ผู้บริจาคต้องการรับของฮาดียะห์หรือไม่?</span></div>
+            ${donation?`<div class="cc-section-card">
+              <div class="cc-step-label">
+                <span class="cc-step-title"><i class="cc-step-num">1</i> ผู้บริจาคต้องการรับของฮาดียะห์หรือไม่?</span>
+              </div>
               <div class="cc-choice-grid" role="radiogroup" aria-label="การรับฮาดียะห์">
                 <button type="button" class="cc-choice-btn" data-hchoice="receive">
+                  <span class="cc-choice-check">✓</span>
                   <strong>🎁 รับฮาดียะห์</strong>
                   <small>จัดส่งทางพัสดุ</small>
                 </button>
                 <button type="button" class="cc-choice-btn" data-hchoice="none">
+                  <span class="cc-choice-check">✓</span>
                   <strong>✕ ไม่รับฮาดียะห์</strong>
                   <small>บริจาคอย่างเดียว</small>
                 </button>
               </div>
-            </div>`:''}
-
-            <div id="cc-hadeeya-box" class="cc-sub-panel hidden">
-              <div class="cc-hadeeya-row">
-                <label class="form-field">
-                  <span class="field-title">ของฮาดียะห์ที่รับ <span class="req-star">*</span></span>
-                  <select id="cc-hadeeya-id">
-                    <option value="">— เลือกของฮาดียะห์ —</option>
-                    ${hadeeyaItems.map(h=>`<option value="${esc(h.id)}" ${h.id===initialHId?'selected':''}>${esc(h.name)} (เหลือ ${num(h.stock_qty)} ${esc(h.unit||'ชิ้น')})</option>`).join('')}
-                  </select>
-                </label>
-                <label class="form-field">
-                  <span class="field-title">จำนวน</span>
-                  <input type="number" id="cc-hadeeya-qty" min="1" max="9999" value="${esc(initialHQty)}">
-                </label>
-              </div>
-            </div>
-
-            <div id="cc-address-box" class="cc-sub-panel ${contact?'':'hidden'}">
-              <div class="cc-addr-head">
-                <span class="field-title">${donation?'2. ':''}${isReturnedCase?'ที่อยู่จัดส่งใหม่ (แก้ไขที่อยู่เดิมที่ตีกลับ)':'ที่อยู่จัดส่งพัสดุ'} <span class="req-star" id="cc-addr-req">*</span></span>
-                <div class="cc-addr-tools">
-                  <span id="cc-prov-badge" class="cc-tag ${cProvince?'ok':'muted'}">${cProvince?`📍 จ.${esc(cProvince)}`:'พิมพ์จังหวัดในที่อยู่ได้เลย'}</span>
-                  <button type="button" class="cc-link-btn" id="btn-cc-edit-recipient">✎ แก้ชื่อ/เบอร์ผู้รับ</button>
+              <div id="cc-hadeeya-box" class="cc-hadeeya-inner hidden">
+                <div class="cc-hadeeya-row">
+                  <label class="form-field">
+                    <span class="field-title">ของฮาดียะห์ที่รับ <span class="req-star">*</span></span>
+                    <select id="cc-hadeeya-id">
+                      <option value="">— เลือกของฮาดียะห์ —</option>
+                      ${hadeeyaItems.map(h=>`<option value="${esc(h.id)}" ${h.id===initialHId?'selected':''}>${esc(h.name)} (เหลือ ${num(h.stock_qty)} ${esc(h.unit||'ชิ้น')})</option>`).join('')}
+                    </select>
+                  </label>
+                  <label class="form-field">
+                    <span class="field-title">จำนวน</span>
+                    <input type="number" id="cc-hadeeya-qty" min="1" max="9999" value="${esc(initialHQty)}">
+                  </label>
                 </div>
               </div>
+            </div>`:''}
 
-              <div id="cc-recipient-extra" class="cc-inline-fields hidden">
-                <label class="form-field">
-                  <span class="field-title">ชื่อผู้รับ</span>
-                  <input type="text" id="cc-con-name" value="${esc(cName)}" placeholder="ชื่อ-นามสกุล">
-                </label>
-                <label class="form-field">
-                  <span class="field-title">เบอร์โทร</span>
-                  <input type="tel" id="cc-con-phone" value="${esc(cPhone)}" placeholder="08X-XXX-XXXX">
-                </label>
-                <label class="form-field">
-                  <span class="field-title">จังหวัด</span>
-                  <input type="text" id="cc-con-province" value="${esc(cProvince)}" placeholder="เช่น ปัตตานี">
-                </label>
+            <div id="cc-address-box" class="cc-section-card ${contact?'':'hidden'}">
+              <div class="cc-addr-head">
+                <span class="cc-step-title"><i class="cc-step-num">${donation?'2':'1'}</i> ${isReturnedCase?'ที่อยู่จัดส่งใหม่ (แก้ไขที่อยู่เดิมที่ตีกลับ)':'ที่อยู่จัดส่งพัสดุ'} <span class="req-star" id="cc-addr-req">*</span></span>
+                <span id="cc-prov-badge" class="cc-tag ${cProvince?'ok':'muted'}">${cProvince?`📍 จ.${esc(cProvince)}`:'พิมพ์จังหวัดในที่อยู่ได้เลย'}</span>
               </div>
-
-              <textarea id="cc-con-address" rows="3" placeholder="วางหรือพิมพ์ที่อยู่จัดส่ง (บ้านเลขที่ หมู่ ถนน ตำบล อำเภอ จังหวัด รหัสไปรษณีย์)…">${esc(cAddress)}</textarea>
+              <textarea id="cc-con-address" class="cc-addr-input" rows="2" placeholder="วางหรือพิมพ์ที่อยู่จัดส่ง (บ้านเลขที่ หมู่ ถนน ตำบล อำเภอ จังหวัด รหัสไปรษณีย์)…">${esc(cAddress)}</textarea>
             </div>
 
-            <label class="form-field">
-              <input type="text" id="cc-task-note" value="${esc(taskNote)}" placeholder="หมายเหตุการโทรเพิ่มเติม เช่น ส่งช่วงเช้า / ฝากป้อมยาม (เว้นว่างได้)…">
-            </label>
+            <div class="cc-note-wrap">
+              <input type="text" id="cc-task-note" value="${esc(taskNote)}" placeholder="💬 หมายเหตุการโทรเพิ่มเติม เช่น ส่งช่วงเช้า / ฝากป้อมยาม (เว้นว่างได้)…">
+            </div>
           </div>
 
           <div class="cc-submit-area">
@@ -1791,13 +1805,14 @@
 
       modal('📞 บันทึกผลการโทรผู้บริจาค',html,false);
 
+      const modalRootEl=$('#modal-body');
       const formEl=$('#cc-resolve-form');
-      const nameEl=$('#cc-con-name',formEl);
-      const phoneEl=$('#cc-con-phone',formEl);
+      const nameEl=$('#cc-con-name',modalRootEl);
+      const phoneEl=$('#cc-con-phone',modalRootEl);
       const addrEl=$('#cc-con-address',formEl);
-      const provEl=$('#cc-con-province',formEl);
+      const provEl=$('#cc-con-province',modalRootEl);
       const provBadgeEl=$('#cc-prov-badge',formEl);
-      const recipientExtraEl=$('#cc-recipient-extra',formEl);
+      const recipientExtraEl=$('#cc-recipient-extra',modalRootEl);
       const addressBoxEl=$('#cc-address-box',formEl);
       const hadeeyaBoxEl=$('#cc-hadeeya-box',formEl);
       const hadeeyaIdEl=$('#cc-hadeeya-id',formEl);
@@ -1844,9 +1859,9 @@
         if(selectedHStatus==='receive' && !addrEl?.value.trim())addrEl?.focus();
       }));
 
-      $('#btn-cc-edit-recipient',formEl)?.addEventListener('click',()=>{
+      $('#btn-cc-edit-recipient',modalRootEl)?.addEventListener('click',()=>{
         recipientExtraEl?.classList.toggle('hidden');
-        if(!recipientExtraEl?.classList.contains('hidden'))nameEl?.focus();
+        if(!recipientExtraEl?.classList.contains('hidden'))phoneEl?.focus();
       });
 
       nameEl?.addEventListener('input',()=>{

@@ -2368,6 +2368,7 @@ final class Api {
             'need_hadeeya'=>0,
             'returned'=>0,
             'retry'=>0,
+            'wrong_number'=>0,
             'done'=>0,
         ];
         $matched=[];
@@ -2462,22 +2463,29 @@ final class Api {
             $t['shipment_status']=$shipStatus;
             $t['shipment_tracking_no']=(string)($ship['tracking_no']??'');
 
+            $isWrongNumber=($status==='unreachable');
+            $isOpenQueue=($isActive && $needsCallCenter) || $isWrongNumber;
+
             $queueCounts['all']++;
-            if($isActive && $needsCallCenter){
+            if($isOpenQueue){
                 $queueCounts['open_all']++;
+            }
+            if($isActive && $needsCallCenter){
                 if($missingAddress)$queueCounts['need_address']++;
                 if($missingHadeeya)$queueCounts['need_hadeeya']++;
                 if($isReturned)$queueCounts['returned']++;
                 if(in_array($status,['no_answer','callback'],true))$queueCounts['retry']++;
             }
+            if($isWrongNumber)$queueCounts['wrong_number']++;
             if($status==='done')$queueCounts['done']++;
 
             $keep=match($queue){
-                'open_all'=>$isActive && $needsCallCenter,
+                'open_all'=>$isOpenQueue,
                 'need_address'=>$isActive && $missingAddress,
                 'need_hadeeya'=>$isActive && $missingHadeeya,
                 'returned'=>$isActive && $isReturned,
                 'retry'=>$isActive && $needsCallCenter && in_array($status,['no_answer','callback'],true),
+                'wrong_number'=>$isWrongNumber,
                 'done'=>$status==='done',
                 default=>true,
             };
@@ -2665,7 +2673,7 @@ final class Api {
             $this->store->transact($txChanges);
             crm_json([
                 'ok'=>true,
-                'message'=>'บันทึกสถานะ "เบอร์ผิด / ติดต่อไม่ได้" และนำออกจากคิวโทรแล้ว',
+                'message'=>'บันทึกสถานะ "เบอร์ผิด" เรียบร้อย (ยังแสดงอยู่ในคิวเพื่อรอแก้ไขเบอร์)',
                 'task'=>$task,
             ]);
         }
