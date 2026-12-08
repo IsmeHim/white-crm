@@ -592,8 +592,16 @@ tr:has(.chk-ship-row:checked){
 }
 
 /* --- Executive Analytics & Thailand Map Styles (CSP-Safe) --- */
-.panel-head-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.analytics-grid-2{display:grid;grid-template-columns:1.15fr 1fr;gap:18px;margin-bottom:18px}
+.panel-head-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex-shrink:0;max-width:100%}
+.chart-mode-btn{white-space:nowrap}
+.analytics-grid-2{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:18px;margin-bottom:18px}
+.reports-trend-panel .panel-head,.reports-camp-panel .panel-head{flex-wrap:wrap;align-items:flex-start;gap:10px 12px}
+.reports-trend-panel .bars{height:auto;min-height:255px;padding:18px 8px 10px;gap:8px;overflow-x:auto;overflow-y:hidden;max-width:100%;border-bottom:0;background:linear-gradient(to top,transparent 30px,rgba(128,142,157,.07) 30px,rgba(128,142,157,.07) 31px,transparent 31px,transparent 105px,rgba(128,142,157,.07) 105px,rgba(128,142,157,.07) 106px,transparent 106px,transparent 180px,rgba(128,142,157,.07) 180px,rgba(128,142,157,.07) 181px,transparent 181px)}
+.reports-trend-panel .bar-col{flex:1 0 78px;min-width:78px;height:auto}
+.reports-trend-panel .bar-value{font-size:10.5px;padding:2px 6px}
+.reports-trend-panel .bar-sub{font-size:9.5px}
+.reports-trend-panel .bar-label{margin-bottom:0;margin-top:6px;padding-top:6px;width:100%;border-top:2px solid var(--line)}
+.reports-camp-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .analytics-panel-mb{margin-bottom:18px}
 .channel-strip{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;padding:11px 13px;border-radius:12px;background:var(--bg);border:1px solid var(--line);align-items:center}
 .channel-strip-title{font-size:11px;font-weight:800;color:var(--muted);margin-right:4px}
@@ -604,7 +612,7 @@ tr:has(.chk-ship-row:checked){
 .rank-list{display:flex;flex-direction:column;gap:11px}
 .rank-card{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:11px 14px;transition:border-color .15s,transform .15s}
 .rank-card:hover{border-color:var(--accent)}
-.rank-row-top{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.rank-row-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:nowrap}
 .rank-left{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
 .rank-num{width:26px;height:26px;border-radius:8px;background:var(--card);border:1px solid var(--line);display:grid;place-items:center;font-size:11px;font-weight:850;color:var(--muted);flex-shrink:0}
 .rank-num.top-1{background:linear-gradient(135deg,#f59e0b,#d97706);color:#fff;border-color:#d97706}
@@ -620,7 +628,7 @@ tr:has(.chk-ship-row:checked){
 .progress-line .goal-over{background:linear-gradient(90deg,#16a34a,#84cc16)}
 
 /* Geographic Map + Ranking Layout (Real 77-Province GIS Choropleth) */
-.geo-layout{display:grid;grid-template-columns:420px 1fr;gap:22px;align-items:start}
+.geo-layout{display:grid;grid-template-columns:minmax(0,420px) minmax(0,1fr);gap:22px;align-items:start}
 .th-map-stage{background:var(--bg);border:1px solid var(--line);border-radius:16px;padding:12px;display:flex;flex-direction:column;align-items:stretch;position:relative}
 .th-map-viewport{position:relative;width:100%;height:540px;border-radius:12px;overflow:hidden;border:1px solid var(--line);background:radial-gradient(circle at 55% 45%,#eef5fa 0%,#e2ecf5 100%);cursor:grab;touch-action:none}
 .th-map-viewport.dragging{cursor:grabbing}
@@ -706,7 +714,7 @@ html[data-theme=dark] .cli-code-block{background:#0d1520;border:1px solid var(--
 .db-sub-actions-title{font-size:11.5px;font-weight:800;color:var(--muted);margin:14px 0 8px}
 
 @media(max-width:1100px){
-  .analytics-grid-2,.geo-layout{grid-template-columns:1fr}
+  .analytics-grid-2,.geo-layout,.reports-camp-grid{grid-template-columns:1fr}
   .th-map-stage{max-width:440px;margin:0 auto;width:100%}
 }
 
@@ -2247,4 +2255,187 @@ html[data-theme=dark] .btn.cc-btn-wrong{color:#fca5a5}
   gap:10px;
   flex-wrap:wrap;
   margin-top:10px;
+}
+.stock-campaign-select{
+  min-width:260px;
+  max-width:390px;
+  margin-top:0;
+}
+.toolbar-left .btn{
+  min-height:42px;
+}
+.camp-had-pill{
+  border:1px solid rgba(52,92,57,.22);
+  cursor:pointer;
+  font-weight:800;
+  transition:transform .15s,filter .15s;
+}
+.camp-had-pill:hover{
+  filter:brightness(.94);
+  transform:translateY(-1px);
+}
+.camp-had-list{
+  max-height:340px;
+  overflow-y:auto;
+  border:1px solid var(--line);
+  border-radius:12px;
+  padding:8px 12px;
+  background:var(--bg);
+  display:grid;
+  gap:6px;
+}
+.camp-had-item{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  padding:6px 8px;
+  border-radius:8px;
+  cursor:pointer;
+  font-size:13px;
+}
+.camp-had-item:hover{
+  background:rgba(162,187,59,.12);
+}
+.camp-had-item input[type=checkbox]{
+  width:17px;
+  height:17px;
+  min-height:17px;
+  margin:0;
+  accent-color:var(--accent);
+  flex-shrink:0;
+}
+.mov-hadeeya-link{
+  background:transparent;
+  border:0;
+  padding:0;
+  margin:0;
+  color:var(--accent-text);
+  font-weight:700;
+  text-align:left;
+  cursor:pointer;
+}
+.mov-hadeeya-link:hover{
+  text-decoration:underline;
+}
+.mov-lot-num{
+  font-weight:750;
+  white-space:nowrap;
+}
+.mov-sku{
+  font-weight:650;
+  color:var(--muted);
+  white-space:nowrap;
+}
+.mh-widget{
+  display:grid;
+  gap:8px;
+}
+.mh-selected-list{
+  display:grid;
+  gap:7px;
+}
+.mh-selected-list:empty{
+  display:none;
+}
+.mh-item-row{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  padding:8px 12px;
+  border-radius:10px;
+  border:1px solid rgba(162,187,59,.38);
+  background:rgba(162,187,59,.08);
+}
+.mh-item-info{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  min-width:0;
+  flex:1;
+}
+.mh-item-gift{
+  font-size:15px;
+  flex-shrink:0;
+}
+.mh-item-name{
+  font-weight:700;
+  font-size:13px;
+  color:var(--text);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.mh-item-controls{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  flex-shrink:0;
+}
+.mh-step-btn{
+  width:28px;
+  height:28px;
+  min-height:28px;
+  padding:0;
+  border-radius:7px;
+  border:1px solid var(--line);
+  background:var(--card);
+  color:var(--text);
+  font-weight:800;
+  font-size:14px;
+  display:grid;
+  place-items:center;
+}
+.mh-step-btn:hover{
+  border-color:var(--accent);
+}
+.mh-qty-input{
+  width:56px!important;
+  min-height:28px!important;
+  height:28px;
+  margin:0!important;
+  padding:2px 6px!important;
+  text-align:center;
+  font-weight:800;
+  font-size:13px;
+  border-radius:7px!important;
+}
+.mh-unit-lbl{
+  font-size:12px;
+  color:var(--muted);
+  margin:0 2px;
+}
+.mh-remove-btn{
+  width:28px;
+  height:28px;
+  min-height:28px;
+  padding:0;
+  border-radius:7px;
+  border:1px solid transparent;
+  background:transparent;
+  color:#ac3333;
+  font-size:16px;
+  font-weight:800;
+  display:grid;
+  place-items:center;
+}
+.mh-remove-btn:hover{
+  background:#fff0ef;
+  border-color:#f8dbda;
+}
+.mh-detail-list{
+  display:grid;
+  gap:6px;
+}
+.mh-detail-chip{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  padding:5px 10px;
+  border-radius:8px;
+  background:rgba(162,187,59,.12);
+  border:1px solid rgba(162,187,59,.3);
+  font-size:12.5px;
+  font-weight:650;
+  width:fit-content;
 }

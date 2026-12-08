@@ -13,6 +13,20 @@ define('ROOT', dirname(__DIR__));
 $config = require ROOT . '/config/app.php';
 @date_default_timezone_set($config['timezone'] ?? 'Asia/Bangkok');
 
+// Ensure sufficient memory headroom for large CRM datasets (e.g. 150k+ legacy donations)
+$curMem = (string)@ini_get('memory_limit');
+if ($curMem !== '-1' && preg_match('/^(\d+)\s*([KMG]?)/i', $curMem, $mm)) {
+    $bytes = (int)$mm[1] * match (strtoupper($mm[2])) {
+        'G' => 1073741824,
+        'M' => 1048576,
+        'K' => 1024,
+        default => 1,
+    };
+    if ($bytes > 0 && $bytes < 512 * 1048576) {
+        @ini_set('memory_limit', '512M');
+    }
+}
+
 // Enforce PHP 8.4+ and mandatory extensions
 if (PHP_VERSION_ID < 80400) {
     http_response_code(500);

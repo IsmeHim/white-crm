@@ -31,7 +31,7 @@ final class Schema {
                 'description'=>['label'=>'รายละเอียดโครงการ','type'=>'textarea','placeholder'=>'ระบุวัตถุประสงค์ รายละเอียดการดำเนินงาน และเงื่อนไขการรับฮาดียะห์…'],
                 'cover_file_id'=>['label'=>'ภาพปกโครงการ','type'=>'text','readonly'=>true,'placeholder'=>'อัปโหลดได้หลังจากสร้างโครงการแล้ว'],
                 'legacy_id'=>['label'=>'รหัสระบบเก่า','type'=>'text','placeholder'=>'เช่น CAM-OLD-01 (เว้นว่างได้)'],
-            ],'columns'=>['name','status','goal_satang','start_date','created_at']],
+            ],'columns'=>['name','status','linked_hadeeya_count','goal_satang','start_date']],
             'receivers'=>['label'=>'ผู้รับแจ้งยอด / ช่องทาง','icon'=>'headset','prefix'=>'rcv','fields'=>[
                 'name'=>['label'=>'ชื่อผู้รับแจ้ง / ช่องทาง','type'=>'text','required'=>true,'placeholder'=>'เช่น เจ้าหน้าที่โต๊ะ 1 (คุณฟาติมะห์) หรือ LINE Official'],
                 'phone'=>['label'=>'เบอร์โทรศัพท์ติดต่อ','type'=>'phone','placeholder'=>'เช่น 089-000-1111 หรือเบอร์ภายใน'],
@@ -79,20 +79,26 @@ final class Schema {
             ],'columns'=>['sku','name','unit','active']],
             'stock_lots'=>['label'=>'ล็อตและคลังสินค้า','icon'=>'boxes','prefix'=>'lot','fields'=>[
                 'hadeeya_id'=>['label'=>'รายการฮาดียะห์','type'=>'relation','module'=>'hadeeya','required'=>true,'placeholder'=>'คลิกเพื่อเลือก หรือพิมพ์ชื่อ/รหัส SKU ฮาดียะห์…'],
+                'campaign_id'=>['label'=>'โครงการ / แคมเปญที่ผูก','type'=>'relation','module'=>'campaigns','placeholder'=>'คลิกเพื่อเลือกโครงการที่ผูกกับล็อตนี้ (เว้นว่างได้)…'],
                 'lot_code'=>['label'=>'รหัสล็อตสินค้า (Lot Code)','type'=>'text','auto_code'=>true,'placeholder'=>'เว้นว่างเพื่อรันรหัสอัตโนมัติ (เช่น LOT-202611-001) หรือพิมพ์เอง…'],
                 'quantity'=>['label'=>'จำนวนสินค้าในล็อต (ชิ้น)','type'=>'integer','readonly_on_edit'=>true,'placeholder'=>'ระบุจำนวนชิ้นที่รับเข้าล็อตนี้ เช่น 100'],
                 'location'=>['label'=>'ตำแหน่งจัดเก็บในคลัง','type'=>'text','placeholder'=>'เช่น ชั้นวาง A2, ห้องเก็บของชั้น 2, คลังหลัก'],
                 'note'=>['label'=>'หมายเหตุล็อตสินค้า','type'=>'textarea','placeholder'=>'เช่น รับเข้าจากโรงพิมพ์ล็อตเดือนพฤศจิกายน ต้นทุนต่อชิ้น…'],
-            ],'columns'=>['lot_code','hadeeya_id','quantity','location']],
+            ],'columns'=>['lot_code','hadeeya_id','received_qty','used_qty','quantity','location']],
             'inventory_moves'=>['label'=>'ประวัติเคลื่อนไหวสต็อก','icon'=>'arrow-left-right','prefix'=>'mov','readonly'=>true,'fields'=>[
-                'lot_id'=>['label'=>'ล็อต','type'=>'relation','module'=>'stock_lots'],
-                'movement'=>['label'=>'การเคลื่อนไหว','type'=>'text'],
+                'lot_display'=>['label'=>'LOT','type'=>'text'],
+                'lot_id'=>['label'=>'อ้างอิงล็อตคลัง','type'=>'relation','module'=>'stock_lots'],
+                'hadeeya_sku'=>['label'=>'รหัส','type'=>'text'],
+                'hadeeya_id'=>['label'=>'ฮาดียะห์','type'=>'relation','module'=>'hadeeya'],
+                'campaign_id'=>['label'=>'แคมเปญ','type'=>'relation','module'=>'campaigns'],
+                'movement'=>['label'=>'ประเภท','type'=>'select','options'=>['receive'=>'รับเข้าสต็อก','issue'=>'จ่ายออก / จัดส่ง','adjust'=>'ปรับยอดคงเหลือ']],
+                'move_date'=>['label'=>'วันที่','type'=>'date'],
                 'quantity'=>['label'=>'จำนวน','type'=>'integer'],
                 'before'=>['label'=>'ยอดก่อน','type'=>'integer'],
                 'after'=>['label'=>'ยอดหลัง','type'=>'integer'],
-                'reason'=>['label'=>'เหตุผล','type'=>'textarea'],
+                'reason'=>['label'=>'หมายเหตุ','type'=>'textarea'],
                 'actor'=>['label'=>'ผู้ทำรายการ','type'=>'text'],
-            ],'columns'=>['lot_id','movement','quantity','before','after','created_at']],
+            ],'columns'=>['lot_display','hadeeya_sku','hadeeya_id','campaign_id','movement','move_date','quantity','reason']],
             'delivery_companies'=>['label'=>'บริษัทขนส่ง','icon'=>'truck','prefix'=>'dco','fields'=>[
                 'name'=>['label'=>'ชื่อบริษัทขนส่ง','type'=>'text','required'=>true,'placeholder'=>'เช่น ไปรษณีย์ไทย (EMS), Flash Express, Kerry, J&T'],
                 'tracking_url'=>['label'=>'ลิงก์ตรวจสอบพัสดุ (ใช้ {tracking} แทนเลขพัสดุ)','type'=>'text','placeholder'=>'เช่น https://track.thailandpost.co.th/?trackNumber={tracking}'],
@@ -193,6 +199,26 @@ final class Schema {
             $out['status']='confirmed';
             if(empty($out['hadeeya_status']))$out['hadeeya_status']='contacting';
             if(empty($out['distribution_period']))$out['distribution_period']='once';
+            $hasExplicitList=array_key_exists('hadeeya_items',$body)||array_key_exists('hadeeya_items_json',$body);
+            $rawItems=$body['hadeeya_items']??($body['hadeeya_items_json']??null);
+            $normItems=self::normalizeHadeeyaItems(
+                $rawItems,
+                $store,
+                $hasExplicitList?'':(string)($out['hadeeya_id']??''),
+                (int)($out['hadeeya_qty']??0)
+            );
+            if($out['hadeeya_status']==='no_hadeeya' && !$hasExplicitList){
+                $normItems=[];
+            }
+            $out['hadeeya_items']=$normItems;
+            if($normItems){
+                $out['hadeeya_id']=$normItems[0]['hadeeya_id'];
+                $out['hadeeya_qty']=array_sum(array_column($normItems,'qty'));
+                if($out['hadeeya_status']==='no_hadeeya')$out['hadeeya_status']='contacting';
+            } else {
+                $out['hadeeya_id']='';
+                $out['hadeeya_qty']=0;
+            }
         }
         if($collection==='hadeeya'){
             if(($out['sku']??'')==='')$out['sku']=self::nextCode($store,'hadeeya','sku','HDY-');
@@ -240,6 +266,37 @@ final class Schema {
         if($collection==='announcements' && ($out['status']??'')==='')$out['status']='published';
         return $out;
     }
+    public static function normalizeHadeeyaItems(mixed $raw,Store $store,string $fallbackId='',int $fallbackQty=0): array {
+        $list=[];
+        if(is_string($raw) && trim($raw)!==''){
+            $dec=json_decode($raw,true);
+            if(is_array($dec))$list=$dec;
+        } elseif(is_array($raw)){
+            $list=$raw;
+        }
+        $merged=[];
+        foreach($list as $entry){
+            if(!is_array($entry))continue;
+            $hid=trim((string)($entry['hadeeya_id']??($entry['id']??'')));
+            if($hid==='')continue;
+            $qty=(int)($entry['qty']??($entry['quantity']??1));
+            if($qty<=0)$qty=1;
+            if($qty>100000)$qty=100000;
+            $linked=$store->read('hadeeya',$hid);
+            if(!$linked || !empty($linked['deleted_at']))throw new \InvalidArgumentException('ไม่พบรายการฮาดียะห์ที่เลือก: '.$hid);
+            $merged[$hid]=($merged[$hid]??0)+$qty;
+        }
+        if(!$merged && $fallbackId!==''){
+            $linked=$store->read('hadeeya',$fallbackId);
+            if(!$linked || !empty($linked['deleted_at']))throw new \InvalidArgumentException('ไม่พบรายการฮาดียะห์ที่เลือก');
+            $merged[$fallbackId]=max(1,min(100000,$fallbackQty>0?$fallbackQty:1));
+        }
+        $out=[];
+        foreach($merged as $hid=>$q){
+            $out[]=['hadeeya_id'=>(string)$hid,'qty'=>(int)$q];
+        }
+        return $out;
+    }
     public static function formatPhone(string $raw): string {
         $digits=preg_replace('/\D+/','',$raw)??'';
         if(strlen($digits)===10 && str_starts_with($digits,'0')){
@@ -251,13 +308,49 @@ final class Schema {
         return $raw;
     }
     public static function detectProvince(string $text): string {
-        if(preg_match('/(กรุงเทพมหานคร|กรุงเทพฯ|กรุงเทพ|กทม\.?)/u',$text))return 'กรุงเทพมหานคร';
+        $clean=trim($text);
+        if($clean==='')return '';
+        // Collapse accidental duplicate Thai combining vowels/tone marks (e.g. ปััตตานี -> ปัตตานี, สตููล -> สตูล)
+        $clean=preg_replace('/([\x{0E31}\x{0E34}-\x{0E3A}\x{0E47}-\x{0E4E}])\1+/u','$1',$clean)??$clean;
+        if(preg_match('/(กรุงเทพมหานคร|กรุงเทพฯ|กรุงเทพ|กทม\.?)/u',$clean))return 'กรุงเทพมหานคร';
         $provinces=['กระบี่','กาญจนบุรี','กาฬสินธุ์','กำแพงเพชร','ขอนแก่น','จันทบุรี','ฉะเชิงเทรา','ชลบุรี','ชัยนาท','ชัยภูมิ','ชุมพร','เชียงราย','เชียงใหม่','ตรัง','ตราด','ตาก','นครนายก','นครปฐม','นครพนม','นครราชสีมา','นครศรีธรรมราช','นครสวรรค์','นนทบุรี','นราธิวาส','น่าน','บึงกาฬ','บุรีรัมย์','ปทุมธานี','ประจวบคีรีขันธ์','ปราจีนบุรี','ปัตตานี','พระนครศรีอยุธยา','พะเยา','พังงา','พัทลุง','พิจิตร','พิษณุโลก','เพชรบุรี','เพชรบูรณ์','แพร่','ภูเก็ต','มหาสารคาม','มุกดาหาร','แม่ฮ่องสอน','ยโสธร','ยะลา','ร้อยเอ็ด','ระนอง','ระยอง','ราชบุรี','ลพบุรี','ลำปาง','ลำพูน','เลย','ศรีสะเกษ','สกลนคร','สงขลา','สตูล','สมุทรปราการ','สมุทรสงคราม','สมุทรสาคร','สระแก้ว','สระบุรี','สิงห์บุรี','สุโขทัย','สุพรรณบุรี','สุราษฎร์ธานี','สุรินทร์','หนองคาย','หนองบัวลำภู','อ่างทอง','อำนาจเจริญ','อุดรธานี','อุตรดิตถ์','อุทัยธานี','อุบลราชธานี'];
         foreach($provinces as $p){
-            if(mb_strpos($text,$p)!==false)return $p;
+            if(mb_strpos($clean,$p)!==false)return $p;
         }
-        if(mb_strpos($text,'อยุธยา')!==false)return 'พระนครศรีอยุธยา';
-        if(mb_strpos($text,'โคราช')!==false)return 'นครราชสีมา';
+        // Common Thai abbreviations & unambiguous misspellings
+        $aliases=[
+            'อยุธยา'=>'พระนครศรีอยุธยา',
+            'พระนครศรีอยุทธยา'=>'พระนครศรีอยุธยา',
+            'โคราช'=>'นครราชสีมา',
+            'นครราชศรีมา'=>'นครราชสีมา',
+            'สุราษฎร์'=>'สุราษฎร์ธานี',
+            'สุราษฏร์'=>'สุราษฎร์ธานี',
+            'สุราษธานี'=>'สุราษฎร์ธานี',
+            'ประจวบคีรีขัน'=>'ประจวบคีรีขันธ์',
+            'ประจวบคิรีขัน'=>'ประจวบคีรีขันธ์',
+            'ประจวบฯ'=>'ประจวบคีรีขันธ์',
+            'นราธิวาศ'=>'นราธิวาส',
+            'นราธวาส'=>'นราธิวาส',
+            'นราฯ'=>'นราธิวาส',
+            'ปัตานี'=>'ปัตตานี',
+            'ปตตานี'=>'ปัตตานี',
+            'ปัตตนี'=>'ปัตตานี',
+            'กาญจบุรี'=>'กาญจนบุรี',
+            'ปัทุมธานี'=>'ปทุมธานี',
+            'นครศรีฯ'=>'นครศรีธรรมราช',
+        ];
+        foreach($aliases as $alias=>$canonical){
+            if(mb_strpos($clean,$alias)!==false)return $canonical;
+        }
+        // Short typos/abbreviations matched only when standalone (not inside a longer address)
+        $standalone=preg_replace('/^(จ\.|จังหวัด)\s*/u','',$clean)??$clean;
+        $exactAliases=[
+            'ประจวบ'=>'ประจวบคีรีขันธ์',
+            'นริวาส'=>'นราธิวาส',
+            'สิตูล'=>'สตูล',
+            'ยะบา'=>'ยะลา',
+        ];
+        if(isset($exactAliases[$standalone]))return $exactAliases[$standalone];
         return '';
     }
     public static function regionLabels(): array {
@@ -309,7 +402,37 @@ final class Schema {
             $summary[$key]=$value;
         }
         if($collection==='donations'){
-            $summary['status']='confirmed';
+            $summary['status']=$record['status']??'confirmed';
+            if(!empty($record['hadeeya_items']) && is_array($record['hadeeya_items'])){
+                $summary['hadeeya_items']=array_values($record['hadeeya_items']);
+            } elseif(!empty($record['hadeeya_id'])){
+                $summary['hadeeya_items']=[['hadeeya_id'=>(string)$record['hadeeya_id'],'qty'=>max(1,(int)($record['hadeeya_qty']??1))]];
+            } else {
+                $summary['hadeeya_items']=[];
+            }
+        }
+        if($collection==='shipments' && !empty($record['hadeeya_items']) && is_array($record['hadeeya_items'])){
+            $summary['hadeeya_items']=array_values($record['hadeeya_items']);
+        }
+        if($collection==='campaigns'){
+            $linkedIds=isset($record['linked_hadeeya_ids'])&&is_array($record['linked_hadeeya_ids'])?$record['linked_hadeeya_ids']:[];
+            $summary['linked_hadeeya_count']=isset($record['linked_hadeeya_count'])?(int)$record['linked_hadeeya_count']:count($linkedIds);
+        }
+        if($collection==='stock_lots'){
+            $summary['received_total']=(int)($record['received_total']??$record['quantity']??0);
+            $summary['used_total']=(int)($record['used_total']??0);
+            $cids=isset($record['campaign_ids'])&&is_array($record['campaign_ids'])?$record['campaign_ids']:[];
+            if(!empty($record['campaign_id'])&&!in_array($record['campaign_id'],$cids,true))$cids[]=(string)$record['campaign_id'];
+            $lids=isset($record['linked_campaign_ids'])&&is_array($record['linked_campaign_ids'])?$record['linked_campaign_ids']:[];
+            if(!empty($record['campaign_id'])&&!in_array($record['campaign_id'],$lids,true))$lids[]=(string)$record['campaign_id'];
+            $summary['campaign_ids']=array_values(array_unique(array_filter(array_map('strval',$cids))));
+            $summary['linked_campaign_ids']=array_values(array_unique(array_filter(array_map('strval',$lids))));
+            $summary['by_campaign']=isset($record['by_campaign'])&&is_array($record['by_campaign'])?$record['by_campaign']:[];
+        }
+        if($collection==='inventory_moves'){
+            $summary['legacy_lot_no']=(int)($record['legacy_lot_no']??0);
+            $summary['hadeeya_name']=(string)($record['hadeeya_name']??'');
+            if(empty($summary['move_date']))$summary['move_date']=substr((string)($record['created_at']??''),0,10);
         }
         return $summary;
     }

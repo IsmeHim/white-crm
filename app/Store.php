@@ -94,6 +94,7 @@ final class Store
                 PRIMARY KEY (collection, id)
             );
             CREATE INDEX IF NOT EXISTS idx_records_list ON records (collection, deleted_at, created_at DESC, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_records_contact_v2 ON records (collection, json_extract(summary_json, \'$.contact_id\'), created_at DESC, id DESC) WHERE deleted_at IS NULL;
 
             CREATE TABLE IF NOT EXISTS cache (
                 cache_key TEXT PRIMARY KEY,
@@ -185,10 +186,10 @@ final class Store
     {
         $collection = $this->validateCollection($collection);
         $page = max(1, min(100000, $page));
-        $perPage = max(1, min(100, $perPage));
+        $perPage = max(1, min(5000, $perPage));
         $query = mb_strtolower(trim($query), 'UTF-8');
 
-        $cacheKey = 'list-sqlite-v2-' . json_encode([$collection, $query, $filters, $page, $perPage], JSON_UNESCAPED_UNICODE);
+        $cacheKey = 'list-sqlite-v3-' . json_encode([$collection, $query, $filters, $page, $perPage], JSON_UNESCAPED_UNICODE);
 
         return $this->cached($cacheKey, 30, function () use ($collection, $query, $filters, $page, $perPage) {
             $dateFrom = isset($filters['date_from']) && preg_match('/^\d{4}-\d\d-\d\d$/', (string)$filters['date_from']) ? (string)$filters['date_from'] : '';
@@ -196,8 +197,8 @@ final class Store
             unset($filters['date_from'], $filters['date_to']);
             $activeFilters = array_filter($filters, fn($v) => $v !== '' && $v !== null);
 
-            // Fast SQLite indexed pagination when no PHP-level filter/sum is needed
-            if ($collection !== 'donations' && !$activeFilters && $dateFrom === '' && $dateTo === '') {
+            // Fast SQLite indexed pagination when no PHP-level filter is needed
+            if (!$activeFilters && $dateFrom === '' && $dateTo === '') {
                 if ($query === '') {
                     $total = $this->count($collection);
                     $pages = max(1, (int)ceil($total / $perPage));
@@ -213,13 +214,27 @@ final class Store
                         $decoded = json_decode((string)$rawJson, true);
                         if (is_array($decoded)) $pageItems[] = $decoded;
                     }
-                    return [
+                    $out = [
                         'items' => $pageItems,
                         'total' => $total,
                         'page'  => $safePage,
                         'pages' => $pages,
                     ];
-                } else {
+                    if ($collection === 'donations') {
+                        $sumStmt = $this->pdo->prepare("
+                            SELECT
+                                COALESCE(SUM(CASE WHEN COALESCE(json_extract(summary_json, '$.status'), 'confirmed') = 'confirmed' THEN CAST(json_extract(summary_json, '$.amount_satang') AS INTEGER) ELSE 0 END), 0) AS sum_confirmed,
+                                COALESCE(SUM(CASE WHEN COALESCE(json_extract(summary_json, '$.status'), 'confirmed') != 'cancelled' THEN CAST(json_extract(summary_json, '$.amount_satang') AS INTEGER) ELSE 0 END), 0) AS sum_total
+                            FROM records
+                            WHERE collection = ? AND deleted_at IS NULL
+                        ");
+                        $sumStmt->execute([$collection]);
+                        $sums = $sumStmt->fetch() ?: [];
+                        $out['sum_confirmed_satang'] = (int)($sums['sum_confirmed'] ?? 0);
+                        $out['sum_total_satang'] = (int)($sums['sum_total'] ?? 0);
+                    }
+                    return $out;
+                } elseif ($collection !== 'donations') {
                     $escapedLike = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $query);
                     $likePat = '%' . $escapedLike . '%';
                     $stmt = $this->pdo->prepare('SELECT summary_json FROM records WHERE collection = ? AND deleted_at IS NULL AND search_text LIKE ? ESCAPE \'\\\' ORDER BY created_at DESC, id DESC');
@@ -254,7 +269,9 @@ final class Store
                 $stmt->execute([$collection]);
             }
 
-            $items = [];
+            $pageItems = [];
+            $total = 0;
+            $offset = ($page - 1) * $perPage;
             $sumConfirmedSatang = 0;
             $sumTotalSatang = 0;
 
@@ -288,7 +305,10 @@ final class Store
                     }
                 }
                 if ($match) {
-                    $items[] = $a;
+                    if ($total >= $offset && count($pageItems) < $perPage) {
+                        $pageItems[] = $a;
+                    }
+                    $total++;
                     if ($collection === 'donations') {
                         $amt = (int)($a['amount_satang'] ?? 0);
                         if (($a['status'] ?? '') !== 'cancelled') {
@@ -301,12 +321,12 @@ final class Store
                 }
             }
 
-            $total = count($items);
+            $pages = max(1, (int)ceil($total / $perPage));
             $out = [
-                'items' => array_slice($items, ($page - 1) * $perPage, $perPage),
+                'items' => $pageItems,
                 'total' => $total,
-                'page'  => $page,
-                'pages' => max(1, (int)ceil($total / $perPage)),
+                'page'  => min($page, $pages),
+                'pages' => $pages,
             ];
             if ($collection === 'donations') {
                 $out['sum_confirmed_satang'] = $sumConfirmedSatang;
@@ -353,6 +373,27 @@ final class Store
                 if (is_array($a) && empty($a['deleted_at'])) {
                     $out[(string)$row['id']] = $a;
                 }
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Fetch summaries matching a specific summary_json field value (uses idx_records_contact for contact_id).
+     */
+    public function summariesByField(string $collection, string $field, string $value): array
+    {
+        $collection = $this->validateCollection($collection);
+        if (!preg_match('/^[a-zA-Z0-9_]+$/D', $field) || $value === '') {
+            return [];
+        }
+        $stmt = $this->pdo->prepare("SELECT summary_json FROM records WHERE collection = ? AND deleted_at IS NULL AND json_extract(summary_json, '$.{$field}') = ? ORDER BY created_at DESC, id DESC");
+        $stmt->execute([$collection, $value]);
+        $out = [];
+        while ($raw = $stmt->fetchColumn()) {
+            $a = json_decode((string)$raw, true);
+            if (is_array($a) && empty($a['deleted_at'])) {
+                $out[] = $a;
             }
         }
         return $out;
