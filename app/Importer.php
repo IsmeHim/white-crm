@@ -965,7 +965,18 @@ final class Importer {
                     if (!$items) {
                         throw new InvalidArgumentException('ไม่พบรายการข้อมูลที่อ่านได้ในไฟล์');
                     }
-                    $st = self::importContacts($store, $items, $actorId, $mode, $defaultType, $defaultTag);
+                    // Detect Hadeeya V2 grouped/catalog export dropped into Auto-Watch inbox
+                    if (self::isHadeeyaV2Payload($items)) {
+                        $hst = self::importHadeeyaPayload($store, $items, $actorId);
+                        $st = [
+                            'created'           => (int)($hst['hadeeya_created'] ?? 0) + (int)($hst['stock_lots_created'] ?? 0) + (int)($hst['campaigns_created'] ?? 0) + (int)($hst['donations_created'] ?? 0),
+                            'updated'           => (int)($hst['hadeeya_updated'] ?? 0) + (int)($hst['stock_lots_updated'] ?? 0) + (int)($hst['campaigns_updated'] ?? 0) + (int)($hst['donations_updated'] ?? 0),
+                            'skipped_duplicate' => 0,
+                            'skipped_empty'     => (int)($hst['hadeeya_skipped_deleted'] ?? 0),
+                        ];
+                    } else {
+                        $st = self::importContacts($store, $items, $actorId, $mode, $defaultType, $defaultTag);
+                    }
                     unset($items);
 
                     $destPath = $doneDir . '/' . $stampPrefix . $origName;
@@ -1057,5 +1068,1060 @@ final class Importer {
             flock($lockFp, LOCK_UN);
             fclose($lockFp);
         }
+    }
+
+    /**
+     * Detect whether decoded JSON data is a Hadeeya V2 export payload rather than contacts.
+     */
+    public static function isHadeeyaV2Payload(array $data): bool {
+        if (($data['schema'] ?? '') === 'whitechannel.hadeeya.v2.grouped') {
+            return true;
+        }
+        if (isset($data['hadeeya']) || isset($data['hadeeya_stock']) || isset($data['grouped'])) {
+            return true;
+        }
+        $first = $data[0] ?? null;
+        if (!is_array($first)) {
+            return false;
+        }
+        if (isset($first['hadeeya']) && is_array($first['hadeeya']) && array_key_exists('stock_lots', $first)) {
+            return true;
+        }
+        if (array_key_exists('amount_req', $first) && array_key_exists('code', $first) && array_key_exists('price', $first)) {
+            return true;
+        }
+        if (array_key_exists('hadeeya_id', $first) && array_key_exists('add_date', $first) && array_key_exists('amount', $first)) {
+            return true;
+        }
+        return false;
+    }
+
+    private static function toIsoTimestamp(string $raw, string $fallbackIso): string {
+        $s = trim($raw);
+        if ($s === '' || str_starts_with($s, '0000-00-00')) {
+            return $fallbackIso;
+        }
+        if (preg_match('/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/', $s, $m)) {
+            $y = (int)substr($m[1], 0, 4);
+            $mo = (int)substr($m[1], 5, 2);
+            $da = (int)substr($m[1], 8, 2);
+            if ($y >= 1990 && $y <= 2100 && checkdate($mo, $da, $y)) {
+                $ts = strtotime($m[1] . ' ' . $m[2] . ' +0700');
+                if ($ts !== false) {
+                    return gmdate('Y-m-d\\TH:i:s\\Z', $ts);
+                }
+                return $m[1] . 'T' . $m[2] . 'Z';
+            }
+        }
+        if (preg_match('/^(\d{4}-\d{2}-\d{2})$/', $s, $m)) {
+            $y = (int)substr($m[1], 0, 4);
+            $mo = (int)substr($m[1], 5, 2);
+            $da = (int)substr($m[1], 8, 2);
+            if ($y >= 1990 && $y <= 2100 && checkdate($mo, $da, $y)) {
+                return $m[1] . 'T00:00:00Z';
+            }
+        }
+        return $fallbackIso;
+    }
+
+    private static function toCleanDate(string $raw, string $fallbackDate = ''): string {
+        $s = substr(trim($raw), 0, 10);
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $s, $m)) {
+            $y = (int)$m[1];
+            $mo = (int)$m[2];
+            $da = (int)$m[3];
+            if ($y >= 1990 && $y <= 2100 && checkdate($mo, $da, $y)) {
+                return $s;
+            }
+        }
+        return $fallbackDate;
+    }
+
+    /**
+     * Import Hadeeya V2 JSON payload (from Web UI or Auto-Watch).
+     * Accepts either:
+     * - Grouped JSON: { schema: "whitechannel.hadeeya.v2.grouped", items: [...] } or flattened items array
+     * - Bundle object: { grouped?: ..., hadeeya?: [...], hadeeya_stock?: [...], campaign?: [...], campaign_hadeeya?: [...] }
+     * - Raw hadeeya[] array
+     */
+    public static function importHadeeyaPayload(Store $store, array $payload, string $actorId = 'hadeeya_import', array $options = []): array {
+        $bundle = [
+            'grouped'          => null,
+            'hadeeya'          => [],
+            'hadeeya_stock'    => [],
+            'campaign'         => [],
+            'campaign_hadeeya' => [],
+            'donate'           => [],
+            'donate_hadeeya'   => [],
+        ];
+
+        if (($payload['schema'] ?? '') === 'whitechannel.hadeeya.v2.grouped' && isset($payload['items']) && is_array($payload['items'])) {
+            $bundle['grouped'] = $payload['items'];
+        } elseif (isset($payload['grouped']) || isset($payload['hadeeya']) || isset($payload['campaign'])) {
+            if (isset($payload['grouped']['items']) && is_array($payload['grouped']['items'])) {
+                $bundle['grouped'] = $payload['grouped']['items'];
+            } elseif (isset($payload['grouped']) && is_array($payload['grouped']) && array_is_list($payload['grouped'])) {
+                $bundle['grouped'] = $payload['grouped'];
+            }
+            foreach (['hadeeya', 'hadeeya_stock', 'campaign', 'campaign_hadeeya', 'donate', 'donate_hadeeya'] as $k) {
+                if (isset($payload[$k]) && is_array($payload[$k])) {
+                    $bundle[$k] = $payload[$k];
+                }
+            }
+            if (isset($payload['options']) && is_array($payload['options'])) {
+                $options = array_merge($options, $payload['options']);
+            }
+        } elseif (array_is_list($payload) && !empty($payload[0]) && is_array($payload[0])) {
+            $f = $payload[0];
+            if (isset($f['hadeeya']) && is_array($f['hadeeya'])) {
+                $bundle['grouped'] = $payload;
+            } elseif (array_key_exists('amount_req', $f) && array_key_exists('code', $f)) {
+                $bundle['hadeeya'] = $payload;
+            } elseif (array_key_exists('hadeeya_id', $f) && array_key_exists('add_date', $f)) {
+                $bundle['hadeeya_stock'] = $payload;
+            } elseif (array_key_exists('is_delivery', $f) && array_key_exists('category_id', $f)) {
+                $bundle['campaign'] = $payload;
+            }
+        }
+
+        return self::importHadeeyaBundle($store, $bundle, $actorId, $options);
+    }
+
+    /**
+     * Classify and load one or more Hadeeya V2 JSON files from disk and import into CRM V2.
+     */
+    public static function importHadeeyaFiles(Store $store, array $filePaths, string $actorId = 'cli_hadeeya_import', array $options = []): array {
+        @ini_set('memory_limit', '3072M');
+        @set_time_limit(0);
+
+        $bundle = [
+            'grouped'          => null,
+            'hadeeya'          => [],
+            'hadeeya_stock'    => [],
+            'campaign'         => [],
+            'campaign_hadeeya' => [],
+            'donate_hadeeya'   => [],
+            'donate_file'      => '',
+        ];
+
+        foreach ($filePaths as $fp) {
+            if (!is_file($fp)) continue;
+            $size = (int)@filesize($fp);
+            $bn = strtolower(basename($fp));
+
+            // Keep >50MB donate JSON path for direct memory-managed pass
+            if ($size > 50 * 1048576 || str_contains($bn, '-donate-20') || preg_match('/(^|[-_])donate\.json$/i', $bn)) {
+                // Peek first 2KB to verify it is raw donate array
+                $h = @fopen($fp, 'rb');
+                $head = $h ? (string)fread($h, 2048) : '';
+                if ($h) fclose($h);
+                if (str_contains($head, '"donate_date"') && str_contains($head, '"track_post"')) {
+                    $bundle['donate_file'] = $fp;
+                    continue;
+                }
+            }
+
+            $raw = file_get_contents($fp);
+            if ($raw === false || $raw === '') continue;
+            $raw = preg_replace('/^\xEF\xBB\xBF/', '', $raw) ?? $raw;
+            $dec = json_decode($raw, true);
+            unset($raw);
+            if (!is_array($dec)) continue;
+
+            if (($dec['schema'] ?? '') === 'whitechannel.hadeeya.v2.grouped' && isset($dec['items']) && is_array($dec['items'])) {
+                $bundle['grouped'] = $dec['items'];
+                continue;
+            }
+            if (!array_is_list($dec) || empty($dec[0]) || !is_array($dec[0])) {
+                continue;
+            }
+            $f = $dec[0];
+            if (isset($f['hadeeya']) && is_array($f['hadeeya'])) {
+                $bundle['grouped'] = $dec;
+            } elseif (array_key_exists('amount_req', $f) && array_key_exists('code', $f) && array_key_exists('price', $f)) {
+                $bundle['hadeeya'] = $dec;
+            } elseif (array_key_exists('hadeeya_id', $f) && array_key_exists('add_date', $f) && array_key_exists('amount', $f)) {
+                $bundle['hadeeya_stock'] = $dec;
+            } elseif (array_key_exists('is_delivery', $f) && array_key_exists('category_id', $f) && array_key_exists('name', $f)) {
+                $bundle['campaign'] = $dec;
+            } elseif (array_key_exists('hadeeya_quantity', $f) && array_key_exists('hadeeya_lock', $f)) {
+                $bundle['campaign_hadeeya'] = $dec;
+            } elseif (array_key_exists('donate_id', $f) && array_key_exists('hadeeya_id', $f) && array_key_exists('sent', $f)) {
+                $bundle['donate_hadeeya'] = $dec;
+            } elseif (array_key_exists('donate_date', $f) && array_key_exists('track_post', $f)) {
+                $bundle['donate'] = $dec;
+            }
+        }
+
+        return self::importHadeeyaBundle($store, $bundle, $actorId, $options);
+    }
+
+    /**
+     * Core Hadeeya V2 multi-module importer:
+     * - categories & campaigns
+     * - hadeeya (skipping deleted status=3 by default)
+     * - stock_lots & inventory_moves (net balance = max(0, received - used))
+     * - receivers, missing contacts, and historical donations + donate_hadeeya links
+     */
+    public static function importHadeeyaBundle(Store $store, array $bundle, string $actorId = 'hadeeya_import', array $options = []): array {
+        @ini_set('memory_limit', '3072M');
+        @set_time_limit(0);
+
+        $skipDeletedHadeeya = !array_key_exists('skip_deleted', $options) ? true : !empty($options['skip_deleted']);
+        $importStock        = !array_key_exists('import_stock', $options) ? true : !empty($options['import_stock']);
+        $resetStockQty      = !array_key_exists('reset_stock', $options) ? true : !empty($options['reset_stock']);
+        $now = crm_now();
+
+        $stats = [
+            'categories_upserted'     => 0,
+            'campaigns_created'       => 0,
+            'campaigns_updated'       => 0,
+            'hadeeya_created'         => 0,
+            'hadeeya_updated'         => 0,
+            'hadeeya_upserted'        => 0,
+            'hadeeya_skipped_deleted' => 0,
+            'stock_lots_created'      => 0,
+            'stock_lots_updated'      => 0,
+            'stock_lots_upserted'     => 0,
+            'stock_positive_lots'     => 0,
+            'stock_total_pieces'      => 0,
+            'stock_clamped_negative'  => 0,
+            'inventory_moves_upserted'=> 0,
+            'contacts_created'        => 0,
+            'receivers_upserted'      => 0,
+            'donations_created'       => 0,
+            'donations_updated'       => 0,
+        ];
+
+        $pdo = $store->pdo();
+        $existingVersions = function (string $col) use ($pdo): array {
+            $st = $pdo->prepare('SELECT id, version FROM records WHERE collection = ?');
+            $st->execute([$col]);
+            $map = [];
+            while ($r = $st->fetch()) {
+                $map[(string)$r['id']] = (int)$r['version'];
+            }
+            return $map;
+        };
+
+        $batch = [];
+        $flush = static function () use ($store, &$batch): void {
+            if (!$batch) return;
+            $store->transact($batch);
+            $batch = [];
+        };
+
+        // 1. Prepare Hadeeya items, stock intake/usage totals, and per-campaign linkage maps first
+        $hadeeyaRows = [];
+        $recvByHad = [];
+        $usedByHad = [];
+        $lotCountByHad = [];
+        $primaryCampByHad = [];
+        $byCampForHad = [];     // [hid => [crmCamId => [req, recv, used]]]
+        $linkedCampForHad = []; // [hid => [crmCamId => true]]
+        $linkedHadsForCamp = []; // [rawCid => [crmHadId => true]]
+        $rawStockIntakes = [];  // [hsId => row]
+
+        $ensureCampMetric = static function (array &$map, int $hid, int $rawCid): string {
+            $camKey = 'cam_v2_' . $rawCid;
+            if (!isset($map[$hid][$camKey])) {
+                $map[$hid][$camKey] = [0, 0, 0]; // [req, recv, used]
+            }
+            return $camKey;
+        };
+
+        if (!empty($bundle['grouped']) && is_array($bundle['grouped'])) {
+            foreach ($bundle['grouped'] as $g) {
+                if (!is_array($g) || empty($g['hadeeya']) || !is_array($g['hadeeya'])) continue;
+                $h = $g['hadeeya'];
+                $hid = (int)($h['id'] ?? 0);
+                if ($hid <= 0) continue;
+                $hadeeyaRows[$hid] = $h;
+                $isDelHad = $skipDeletedHadeeya && ((int)($h['status'] ?? 1) === 3);
+
+                $sLots = isset($g['stock_lots']) && is_array($g['stock_lots']) ? $g['stock_lots'] : [];
+                $lotCountByHad[$hid] = count($sLots);
+                $rSum = 0;
+                foreach ($sLots as $sl) {
+                    if (isset($sl['id'])) {
+                        $rawStockIntakes[(int)$sl['id']] = $sl;
+                    }
+                    $amt = (int)($sl['amount'] ?? 0);
+                    $rSum += $amt;
+                    $scid = (int)($sl['campaign_id'] ?? 0);
+                    if ($scid > 0) {
+                        $primaryCampByHad[$hid] = 'cam_v2_' . $scid;
+                        $ck = $ensureCampMetric($byCampForHad, $hid, $scid);
+                        $byCampForHad[$hid][$ck][1] += $amt;
+                    }
+                }
+                $uSum = 0;
+                foreach (($g['used_by_campaign'] ?? []) as $u) {
+                    $uAmt = (int)($u['used_amount'] ?? 0);
+                    $uSum += $uAmt;
+                    $ucid = (int)($u['campaign_id'] ?? 0);
+                    if ($ucid > 0) {
+                        $ck = $ensureCampMetric($byCampForHad, $hid, $ucid);
+                        $byCampForHad[$hid][$ck][2] += $uAmt;
+                    }
+                }
+                foreach (($g['campaign_links'] ?? []) as $cl) {
+                    $lcid = (int)($cl['campaign_id'] ?? 0);
+                    if ($lcid <= 0) continue;
+                    $ck = $ensureCampMetric($byCampForHad, $hid, $lcid);
+                    $byCampForHad[$hid][$ck][0] += (int)($cl['hadeeya_quantity'] ?? 0);
+                    $linkedCampForHad[$hid][$ck] = true;
+                    if (!isset($primaryCampByHad[$hid])) {
+                        $primaryCampByHad[$hid] = $ck;
+                    }
+                    if (!$isDelHad) {
+                        $linkedHadsForCamp[$lcid]['had_v2_' . $hid] = true;
+                    }
+                }
+                $recvByHad[$hid] = $rSum;
+                $usedByHad[$hid] = $uSum;
+            }
+        } else {
+            foreach (($bundle['hadeeya'] ?? []) as $h) {
+                if (!is_array($h)) continue;
+                $hid = (int)($h['id'] ?? 0);
+                if ($hid > 0) $hadeeyaRows[$hid] = $h;
+            }
+            foreach (($bundle['hadeeya_stock'] ?? []) as $sl) {
+                if (!is_array($sl)) continue;
+                if (isset($sl['id'])) {
+                    $rawStockIntakes[(int)$sl['id']] = $sl;
+                }
+                $hid = (int)($sl['hadeeya_id'] ?? 0);
+                if ($hid <= 0) continue;
+                $amt = (int)($sl['amount'] ?? 0);
+                $lotCountByHad[$hid] = ($lotCountByHad[$hid] ?? 0) + 1;
+                $recvByHad[$hid] = ($recvByHad[$hid] ?? 0) + $amt;
+                $scid = (int)($sl['campaign_id'] ?? 0);
+                if ($scid > 0) {
+                    $primaryCampByHad[$hid] = 'cam_v2_' . $scid;
+                    $ck = $ensureCampMetric($byCampForHad, $hid, $scid);
+                    $byCampForHad[$hid][$ck][1] += $amt;
+                }
+            }
+        }
+
+        if (!empty($bundle['hadeeya_stock']) && is_array($bundle['hadeeya_stock'])) {
+            foreach ($bundle['hadeeya_stock'] as $sl) {
+                if (is_array($sl) && isset($sl['id'])) {
+                    $rawStockIntakes[(int)$sl['id']] = $sl;
+                }
+            }
+        }
+
+        if (!empty($bundle['campaign_hadeeya']) && is_array($bundle['campaign_hadeeya'])) {
+            foreach ($bundle['campaign_hadeeya'] as $ch) {
+                if (!is_array($ch)) continue;
+                $lcid = (int)($ch['campaign_id'] ?? 0);
+                $hid = (int)($ch['hadeeya_id'] ?? 0);
+                if ($lcid <= 0 || $hid <= 0) continue;
+                $isDelHad = $skipDeletedHadeeya && isset($hadeeyaRows[$hid]) && ((int)($hadeeyaRows[$hid]['status'] ?? 1) === 3);
+                $ck = $ensureCampMetric($byCampForHad, $hid, $lcid);
+                if ($byCampForHad[$hid][$ck][0] === 0) {
+                    $byCampForHad[$hid][$ck][0] = (int)($ch['hadeeya_quantity'] ?? 0);
+                }
+                $linkedCampForHad[$hid][$ck] = true;
+                if (!isset($primaryCampByHad[$hid])) {
+                    $primaryCampByHad[$hid] = $ck;
+                }
+                if (!$isDelHad) {
+                    $linkedHadsForCamp[$lcid]['had_v2_' . $hid] = true;
+                }
+            }
+        }
+
+        // 2. Import Categories & Campaigns if campaign data is present
+        $campaignIdMap = [];
+        foreach ($store->summaries('campaigns') as $exCam) {
+            $leg = trim((string)($exCam['legacy_id'] ?? ''));
+            if (preg_match('/^WC-CAM-(\d+)$/', $leg, $m)) {
+                $campaignIdMap[(int)$m[1]] = (string)$exCam['id'];
+            }
+        }
+
+        if (!empty($bundle['campaign']) && is_array($bundle['campaign'])) {
+            $catVer = $existingVersions('categories');
+            $camVer = $existingVersions('campaigns');
+
+            $catLabels = [
+                0 => ['name' => 'โครงการทั่วไป (ระบบเดิม)', 'desc' => 'รายการบริจาคทั่วไปจากระบบเดิมที่ไม่ได้ระบุหมวดหมู่'],
+                2 => ['name' => 'ช่วยเหลือผู้ประสบภัยและมนุษยธรรม', 'desc' => 'โครงการช่วยเหลือผู้ประสบภัยและมนุษยธรรม (Hadeeya V2 Category #2)'],
+                4 => ['name' => 'ภารกิจผู้ศรัทธา (ประจำเดือน)', 'desc' => 'โครงการภารกิจผู้ศรัทธาประจำเดือน (Hadeeya V2 Category #4)'],
+                5 => ['name' => 'อีเวนต์พิเศษและรายการรับบริจาคออนไลน์', 'desc' => 'กิจกรรมพิเศษและอีเวนต์ออนไลน์ (Hadeeya V2 Category #5)'],
+                6 => ['name' => 'พัฒนาสื่อส่วนภูมิภาค (สาขานราธิวาส)', 'desc' => 'โครงการรับบริจาคเพื่อพัฒนาสื่อส่วนภูมิภาค (Hadeeya V2 Category #6)'],
+                7 => ['name' => 'เศาะดะเกาะฮฺญาริยะฮฺ และสาธารณูปโภคไวท์', 'desc' => 'โครงการสาธารณูปโภคและบำรุงอาคารไวท์แชนแนล (Hadeeya V2 Category #7)'],
+            ];
+
+            $seenCatIds = [0 => true];
+            foreach ($bundle['campaign'] as $c) {
+                $seenCatIds[(int)($c['category_id'] ?? 0)] = true;
+            }
+            foreach (array_keys($seenCatIds) as $rawCatId) {
+                $catId = 'cat_v2_' . $rawCatId;
+                $meta = $catLabels[$rawCatId] ?? ['name' => 'หมวดหมู่โครงการ #' . $rawCatId, 'desc' => 'นำเข้าจากระบบเดิม (Category #' . $rawCatId . ')'];
+                $ver = ($catVer[$catId] ?? 0) + 1;
+                $catRec = [
+                    'id'          => $catId,
+                    'version'     => $ver,
+                    'created_at'  => $now,
+                    'updated_at'  => $now,
+                    'deleted_at'  => null,
+                    'created_by'  => $actorId,
+                    'name'        => $meta['name'],
+                    'description' => $meta['desc'],
+                    'active'      => '1',
+                ];
+                $batch[] = [
+                    'collection' => 'categories',
+                    'id'         => $catId,
+                    'record'     => $catRec,
+                    'summary'    => Schema::summary('categories', $catRec),
+                ];
+                $stats['categories_upserted']++;
+            }
+
+            foreach ($bundle['campaign'] as $c) {
+                if (!is_array($c) || !isset($c['id'])) continue;
+                $rawCid = (int)$c['id'];
+                $camId = 'cam_v2_' . $rawCid;
+                $rawCatId = (int)($c['category_id'] ?? 0);
+                $catId = 'cat_v2_' . $rawCatId;
+                $createdIso = self::toIsoTimestamp((string)($c['created_date'] ?? ''), $now);
+                $updatedIso = self::toIsoTimestamp((string)($c['updated_date'] ?? ''), $createdIso);
+                $startDate = self::toCleanDate((string)($c['created_date'] ?? ''), substr($createdIso, 0, 10));
+                $linkedIds = array_keys($linkedHadsForCamp[$rawCid] ?? []);
+                $linkedCnt = count($linkedIds);
+                $descParts = ['นำเข้าจาก Hadeeya V2 (รหัสแคมเปญ #' . $rawCid . ')'];
+                if ($linkedCnt > 0) $descParts[] = 'ผูกของฮาดียะห์ ' . number_format($linkedCnt) . ' รายการ';
+
+                $isUpdate = isset($camVer[$camId]);
+                $camRec = [
+                    'id'                   => $camId,
+                    'version'              => ($camVer[$camId] ?? 0) + 1,
+                    'created_at'           => $createdIso,
+                    'updated_at'           => $updatedIso,
+                    'deleted_at'           => null,
+                    'created_by'           => $actorId,
+                    'name'                 => mb_substr(trim((string)($c['name'] ?? '')) ?: ('โครงการ #' . $rawCid), 0, 350),
+                    'category_id'          => $catId,
+                    'goal_satang'          => 0,
+                    'start_date'           => $startDate,
+                    'end_date'             => '',
+                    'status'               => ((int)($c['status'] ?? 0) === 1) ? 'active' : 'closed',
+                    'description'          => implode(' · ', $descParts),
+                    'cover_file_id'        => '',
+                    'legacy_id'            => 'WC-CAM-' . $rawCid,
+                    'linked_hadeeya_ids'   => $linkedIds,
+                    'linked_hadeeya_count' => $linkedCnt,
+                ];
+                $batch[] = [
+                    'collection' => 'campaigns',
+                    'id'         => $camId,
+                    'record'     => $camRec,
+                    'summary'    => Schema::summary('campaigns', $camRec),
+                ];
+                $campaignIdMap[$rawCid] = $camId;
+                if ($isUpdate) $stats['campaigns_updated']++;
+                else $stats['campaigns_created']++;
+            }
+            $flush();
+        } elseif ($linkedHadsForCamp) {
+            // Update linked_hadeeya_count on existing campaigns if only grouped/campaign_hadeeya was uploaded
+            $camVer = $existingVersions('campaigns');
+            foreach ($linkedHadsForCamp as $rawCid => $hadSet) {
+                $camId = 'cam_v2_' . $rawCid;
+                if (!isset($camVer[$camId])) continue;
+                $exCam = $store->read('campaigns', $camId);
+                if (!$exCam) continue;
+                $linkedIds = array_keys($hadSet);
+                $exCam['linked_hadeeya_ids'] = $linkedIds;
+                $exCam['linked_hadeeya_count'] = count($linkedIds);
+                $exCam['updated_at'] = $now;
+                $exCam['version'] = ((int)$exCam['version']) + 1;
+                $batch[] = [
+                    'collection' => 'campaigns',
+                    'id'         => $camId,
+                    'record'     => $exCam,
+                    'summary'    => Schema::summary('campaigns', $exCam),
+                ];
+                $stats['campaigns_updated']++;
+            }
+            $flush();
+        }
+
+        // Index donate_hadeeya by donate_id for donation import (and fallback usage calculation)
+        $dhByDonate = [];
+        if (!empty($bundle['donate_hadeeya']) && is_array($bundle['donate_hadeeya'])) {
+            foreach ($bundle['donate_hadeeya'] as $dhRow) {
+                if (!is_array($dhRow)) continue;
+                $did = (int)($dhRow['donate_id'] ?? 0);
+                $hid = (int)($dhRow['hadeeya_id'] ?? 0);
+                $qty = max(0, (int)($dhRow['amount'] ?? 0));
+                if ($did <= 0 || $hid <= 0 || $qty <= 0) continue;
+                $dhByDonate[$did][$hid] = ($dhByDonate[$did][$hid] ?? 0) + $qty;
+            }
+            unset($bundle['donate_hadeeya']);
+        }
+
+        // Map of ALL legacy hadeeya names (including deleted status=3, so historical donation notes remain descriptive)
+        $allLegacyHadeeyaNames = [];
+        $importedHadeeyaIds = [];
+
+        if ($hadeeyaRows) {
+            $hadVer = $existingVersions('hadeeya');
+            $lotVer = $existingVersions('stock_lots');
+            $movVer = $existingVersions('inventory_moves');
+
+            foreach ($hadeeyaRows as $hid => $h) {
+                $rawName = trim(preg_replace('/\s+/u', ' ', (string)($h['name'] ?? '')) ?? '');
+                if ($rawName === '') $rawName = 'ฮาดียะห์ #' . $hid;
+                $allLegacyHadeeyaNames[$hid] = $rawName;
+
+                $rawStatus = (int)($h['status'] ?? 1);
+                if ($skipDeletedHadeeya && $rawStatus === 3) {
+                    $stats['hadeeya_skipped_deleted']++;
+                    continue;
+                }
+
+                $crmHadId = 'had_v2_' . $hid;
+                $code = trim((string)($h['code'] ?? ''));
+                $sku = $code !== '' ? $code : ('HDY-' . $hid);
+                $amtReq = (int)($h['amount_req'] ?? 0);
+                $priceNum = (float)($h['price'] ?? 0);
+                $origDesc = trim((string)($h['description'] ?? ''));
+
+                $descParts = [];
+                if ($origDesc !== '') $descParts[] = $origDesc;
+                if ($amtReq > 0) $descParts[] = 'ยอดบริจาคขั้นต่ำ: ' . number_format($amtReq) . ' บาท';
+                if ($priceNum > 0) $descParts[] = 'ต้นทุน: ' . number_format($priceNum, 2) . ' บาท';
+                $descParts[] = 'รหัสเดิม #' . $hid;
+
+                $createdIso = self::toIsoTimestamp((string)($h['created_date'] ?? ''), $now);
+                $updatedIso = self::toIsoTimestamp((string)($h['updated_date'] ?? ''), $createdIso);
+
+                $isHadUpdate = isset($hadVer[$crmHadId]);
+                $hadRec = [
+                    'id'          => $crmHadId,
+                    'version'     => ($hadVer[$crmHadId] ?? 0) + 1,
+                    'created_at'  => $createdIso,
+                    'updated_at'  => $updatedIso,
+                    'deleted_at'  => null,
+                    'created_by'  => $actorId,
+                    'name'        => mb_substr($rawName, 0, 350),
+                    'sku'         => mb_substr($sku, 0, 120),
+                    'description' => mb_substr(implode(' | ', $descParts), 0, 6000),
+                    'unit'        => 'ชิ้น',
+                    'active'      => ($rawStatus === 1) ? '1' : '0',
+                    'legacy_id'   => 'WC-HAD-' . $hid,
+                    'amount_req'  => $amtReq,
+                    'cost_baht'   => $priceNum,
+                ];
+                $batch[] = [
+                    'collection' => 'hadeeya',
+                    'id'         => $crmHadId,
+                    'record'     => $hadRec,
+                    'summary'    => Schema::summary('hadeeya', $hadRec),
+                ];
+                $importedHadeeyaIds[$hid] = $crmHadId;
+                if ($isHadUpdate) $stats['hadeeya_updated']++;
+                else $stats['hadeeya_created']++;
+                $stats['hadeeya_upserted']++;
+
+                // Stock lot creation for every non-deleted Hadeeya item (matching Hadeeya V2 stock report 2,059 items + per-campaign stats)
+                if ($importStock) {
+                    $recv = (int)($recvByHad[$hid] ?? 0);
+                    $used = (int)($usedByHad[$hid] ?? 0);
+                    $lotCnt = (int)($lotCountByHad[$hid] ?? 0);
+                    $rawRem = $recv - $used;
+                    if ($rawRem < 0) {
+                        $stats['stock_clamped_negative']++;
+                    }
+                    $netQty = max(0, $rawRem);
+                    $lotId = 'lot_v2_' . $hid;
+                    $lotCode = 'LOT-V2-' . ($code !== '' ? preg_replace('/\s+/u', '', $code) : $hid) . '-' . $hid;
+                    $lotCode = mb_substr($lotCode, 0, 100);
+
+                    $isLotUpdate = isset($lotVer[$lotId]);
+                    $finalQty = $netQty;
+                    if ($isLotUpdate && !$resetStockQty) {
+                        $exLot = $store->read('stock_lots', $lotId);
+                        if ($exLot) $finalQty = (int)($exLot['quantity'] ?? $netQty);
+                    }
+
+                    $byCampMap = $byCampForHad[$hid] ?? [];
+                    $allCampIds = array_keys($byCampMap);
+                    $onlyLinkedCampIds = array_keys($linkedCampForHad[$hid] ?? []);
+                    $primCamp = (string)($primaryCampByHad[$hid] ?? '');
+                    if ($primCamp !== '' && !isset($campaignIdMap[(int)substr($primCamp, 7)])) {
+                        $primCamp = '';
+                    }
+
+                    $noteParts = [
+                        "ยกยอดคงเหลือสุทธิจาก Hadeeya V2",
+                        "รับเข้าสะสม ({$lotCnt} ล็อต): " . number_format($recv) . " ชิ้น",
+                        "ใช้ไป: " . number_format($used) . " ชิ้น",
+                    ];
+                    if ($rawRem < 0) {
+                        $noteParts[] = "ยอดคำนวณเดิม {$rawRem} ชิ้น (ปรับตั้งต้นเป็น 0)";
+                    }
+
+                    $lotRec = [
+                        'id'                  => $lotId,
+                        'version'             => ($lotVer[$lotId] ?? 0) + 1,
+                        'created_at'          => $updatedIso,
+                        'updated_at'          => $now,
+                        'deleted_at'          => null,
+                        'created_by'          => $actorId,
+                        'hadeeya_id'          => $crmHadId,
+                        'campaign_id'         => $primCamp,
+                        'lot_code'            => $lotCode,
+                        'quantity'            => $finalQty,
+                        'location'            => 'คลังหลัก (Hadeeya V2)',
+                        'note'                => mb_substr(implode(' · ', $noteParts), 0, 6000),
+                        'received_total'      => $recv,
+                        'used_total'          => $used,
+                        'campaign_ids'        => $allCampIds,
+                        'linked_campaign_ids' => $onlyLinkedCampIds,
+                        'by_campaign'         => $byCampMap,
+                    ];
+                    $batch[] = [
+                        'collection' => 'stock_lots',
+                        'id'         => $lotId,
+                        'record'     => $lotRec,
+                        'summary'    => Schema::summary('stock_lots', $lotRec),
+                    ];
+
+                    if ($finalQty > 0) {
+                        $stats['stock_positive_lots']++;
+                        $stats['stock_total_pieces'] += $finalQty;
+                    }
+                    if ($isLotUpdate) $stats['stock_lots_updated']++;
+                    else $stats['stock_lots_created']++;
+                    $stats['stock_lots_upserted']++;
+                }
+
+                if (count($batch) >= 2000) {
+                    $flush();
+                }
+            }
+            $flush();
+
+            // Import all real historical stock intake lots (hadeeya_stock) into inventory_moves
+            if ($importStock && $rawStockIntakes) {
+                $pdo->exec("DELETE FROM records WHERE collection = 'inventory_moves' AND id LIKE 'mov_v2_init_%'");
+                $movVer = $existingVersions('inventory_moves');
+                ksort($rawStockIntakes, SORT_NUMERIC);
+
+                foreach ($rawStockIntakes as $hsId => $sl) {
+                    if ($hsId <= 0 || !is_array($sl)) continue;
+                    $hid = (int)($sl['hadeeya_id'] ?? 0);
+                    $rawCid = (int)($sl['campaign_id'] ?? 0);
+                    $camId = ($rawCid > 0 && isset($campaignIdMap[$rawCid])) ? $campaignIdMap[$rawCid] : '';
+                    $crmHadId = $importedHadeeyaIds[$hid] ?? '';
+                    $crmLotId = isset($importedHadeeyaIds[$hid]) ? ('lot_v2_' . $hid) : '';
+                    $hName = $allLegacyHadeeyaNames[$hid] ?? ('ฮาดียะห์ #' . $hid);
+                    $hCode = trim((string)($hadeeyaRows[$hid]['code'] ?? ''));
+                    $qty = max(0, (int)($sl['amount'] ?? 0));
+                    $createdIso = self::toIsoTimestamp((string)($sl['created_date'] ?? ''), $now);
+                    $moveDate = self::toCleanDate((string)($sl['add_date'] ?? ''), substr($createdIso, 0, 10));
+                    $note = trim((string)($sl['note'] ?? ''));
+                    $movId = 'mov_v2_hs_' . $hsId;
+
+                    $movRec = [
+                        'id'            => $movId,
+                        'version'       => ($movVer[$movId] ?? 0) + 1,
+                        'created_at'    => $createdIso,
+                        'updated_at'    => $createdIso,
+                        'deleted_at'    => null,
+                        'lot_display'   => '#' . $hsId,
+                        'legacy_lot_no' => $hsId,
+                        'lot_id'        => $crmLotId,
+                        'hadeeya_sku'   => $hCode,
+                        'hadeeya_id'    => $crmHadId,
+                        'hadeeya_name'  => $hName,
+                        'campaign_id'   => $camId,
+                        'movement'      => 'receive',
+                        'move_date'     => $moveDate,
+                        'quantity'      => $qty,
+                        'before'        => 0,
+                        'after'         => $qty,
+                        'reason'        => mb_substr($note, 0, 6000),
+                        'actor'         => 'Hadeeya V2',
+                    ];
+                    $batch[] = [
+                        'collection' => 'inventory_moves',
+                        'id'         => $movId,
+                        'record'     => $movRec,
+                        'summary'    => Schema::summary('inventory_moves', $movRec),
+                    ];
+                    $stats['inventory_moves_upserted']++;
+                    if (count($batch) >= 2000) {
+                        $flush();
+                    }
+                }
+                $flush();
+            }
+        } else {
+            // Populate existing hadeeya lookup if only importing donations
+            foreach ($store->summaries('hadeeya') as $eh) {
+                $eid = (string)($eh['id'] ?? '');
+                if (preg_match('/^had_v2_(\d+)$/', $eid, $m)) {
+                    $hid = (int)$m[1];
+                    $importedHadeeyaIds[$hid] = $eid;
+                    $allLegacyHadeeyaNames[$hid] = (string)($eh['name'] ?? '');
+                }
+            }
+        }
+
+        // 4. Import Donations (if donate array or donate_file is provided)
+        $donatesList = null;
+        if (!empty($bundle['donate_file']) && is_file((string)$bundle['donate_file'])) {
+            $rawDon = file_get_contents((string)$bundle['donate_file']);
+            if ($rawDon !== false) {
+                $rawDon = preg_replace('/^\xEF\xBB\xBF/', '', $rawDon) ?? $rawDon;
+                $donatesList = json_decode($rawDon, true);
+                unset($rawDon);
+            }
+        } elseif (!empty($bundle['donate']) && is_array($bundle['donate'])) {
+            $donatesList = $bundle['donate'];
+            unset($bundle['donate']);
+        }
+
+        if (is_array($donatesList) && $donatesList) {
+            // Build fast contact lookup maps
+            $conByPhone = [];
+            $conByName  = [];
+            $conMeta    = [];
+            foreach ($store->summaries('contacts') as $c) {
+                $cid = (string)($c['id'] ?? '');
+                if ($cid === '') continue;
+                $p = (string)($c['phone'] ?? '');
+                $nm = (string)($c['name'] ?? '');
+                $conMeta[$cid] = ['name' => $nm, 'phone' => $p];
+                $d = preg_replace('/\D+/', '', $p) ?? '';
+                if (strlen($d) >= 9) $conByPhone[$d] = $cid;
+                $nl = mb_strtolower(trim($nm), 'UTF-8');
+                if ($nl !== '') $conByName[$nl] = $cid;
+            }
+
+            // Ensure fallback anonymous contact & fallback campaign #0 exist
+            $conVer = $existingVersions('contacts');
+            $camVer = $existingVersions('campaigns');
+            $rcvVer = $existingVersions('receivers');
+            $donVer = $existingVersions('donations');
+
+            $anonConId = 'con_v2_anonymous';
+            if (!isset($conVer[$anonConId])) {
+                $anonRec = [
+                    'id'         => $anonConId,
+                    'version'    => 1,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                    'deleted_at' => null,
+                    'created_by' => $actorId,
+                    'name'       => 'ผู้บริจาคไม่ประสงค์ออกนาม (ระบบเดิม)',
+                    'phone'      => '',
+                    'email'      => '',
+                    'type'       => 'donor',
+                    'province'   => '',
+                    'address'    => '',
+                    'tags'       => 'ระบบเดิม',
+                    'notes'      => 'บัญชีกลางสำหรับผูกยอดบริจาคเดิมที่ไม่ได้ระบุชื่อและเบอร์โทรศัพท์',
+                    'legacy_id'  => 'WC-ANON',
+                ];
+                $batch[] = [
+                    'collection' => 'contacts',
+                    'id'         => $anonConId,
+                    'record'     => $anonRec,
+                    'summary'    => Schema::summary('contacts', $anonRec),
+                ];
+                $conMeta[$anonConId] = ['name' => $anonRec['name'], 'phone' => ''];
+                $stats['contacts_created']++;
+            }
+
+            // Ensure cat_v2_0 exists for any auto-created fallback campaigns
+            $catVer = $existingVersions('categories');
+            if (!isset($catVer['cat_v2_0'])) {
+                $cat0 = [
+                    'id'          => 'cat_v2_0',
+                    'version'     => 1,
+                    'created_at'  => $now,
+                    'updated_at'  => $now,
+                    'deleted_at'  => null,
+                    'created_by'  => $actorId,
+                    'name'        => 'โครงการทั่วไป (ระบบเดิม)',
+                    'description' => 'หมวดหมู่สำหรับรายการบริจาคจากระบบเดิมที่ไม่ได้ระบุแคมเปญ',
+                    'active'      => '1',
+                ];
+                $batch[] = [
+                    'collection' => 'categories',
+                    'id'         => 'cat_v2_0',
+                    'record'     => $cat0,
+                    'summary'    => Schema::summary('categories', $cat0),
+                ];
+                $stats['categories_upserted']++;
+            }
+
+            $ensureCampaign = static function (int $rawCid) use (&$campaignIdMap, &$camVer, &$batch, &$stats, $now, $actorId): string {
+                if (isset($campaignIdMap[$rawCid])) {
+                    return $campaignIdMap[$rawCid];
+                }
+                $camId = 'cam_v2_' . $rawCid;
+                $camName = $rawCid === 0
+                    ? 'โครงการบริจาคทั่วไป (ก่อนระบุแคมเปญ ระบบเดิม)'
+                    : ('โครงการระบบเดิม #' . $rawCid);
+                $camRec = [
+                    'id'            => $camId,
+                    'version'       => ($camVer[$camId] ?? 0) + 1,
+                    'created_at'    => '2017-01-01T00:00:00Z',
+                    'updated_at'    => $now,
+                    'deleted_at'    => null,
+                    'created_by'    => $actorId,
+                    'name'          => $camName,
+                    'category_id'   => 'cat_v2_0',
+                    'goal_satang'   => 0,
+                    'start_date'    => '2017-01-01',
+                    'end_date'      => '',
+                    'status'        => 'closed',
+                    'description'   => 'สร้างอัตโนมัติสำหรับอ้างอิงรายการบริจาคเดิม (campaign_id=' . $rawCid . ')',
+                    'cover_file_id' => '',
+                    'legacy_id'     => 'WC-CAM-' . $rawCid,
+                ];
+                $batch[] = [
+                    'collection' => 'campaigns',
+                    'id'         => $camId,
+                    'record'     => $camRec,
+                    'summary'    => Schema::summary('campaigns', $camRec),
+                ];
+                $campaignIdMap[$rawCid] = $camId;
+                if (isset($camVer[$camId])) $stats['campaigns_updated']++;
+                else $stats['campaigns_created']++;
+                return $camId;
+            };
+
+            $seenReceivers = [];
+            $ensureReceiver = static function (int $rawRid) use (&$seenReceivers, &$rcvVer, &$batch, &$stats, $now, $actorId): string {
+                if ($rawRid <= 0) return '';
+                $rcvId = 'rcv_v2_' . $rawRid;
+                if (isset($seenReceivers[$rcvId])) return $rcvId;
+                $seenReceivers[$rcvId] = true;
+                $isSystem = $rawRid >= 1000000;
+                $rcvName = $rawRid === 1000001
+                    ? 'ระบบรับแจ้งออนไลน์ / อัตโนมัติ (#1000001)'
+                    : ($isSystem ? "ช่องทางระบบเดิม #{$rawRid}" : "เจ้าหน้าที่รับแจ้งยอด #{$rawRid} (ระบบเดิม)");
+                $rcvRec = [
+                    'id'         => $rcvId,
+                    'version'    => ($rcvVer[$rcvId] ?? 0) + 1,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                    'deleted_at' => null,
+                    'created_by' => $actorId,
+                    'name'       => $rcvName,
+                    'phone'      => '',
+                    'kind'       => $isSystem ? 'other' : 'callcenter',
+                    'active'     => '1',
+                    'notes'      => 'นำเข้าจากรหัสผู้รับแจ้ง donate_receiver=' . $rawRid,
+                ];
+                $batch[] = [
+                    'collection' => 'receivers',
+                    'id'         => $rcvId,
+                    'record'     => $rcvRec,
+                    'summary'    => Schema::summary('receivers', $rcvRec),
+                ];
+                $stats['receivers_upserted']++;
+                return $rcvId;
+            };
+
+            foreach ($donatesList as $don) {
+                if (!is_array($don) || !isset($don['id'])) continue;
+                $rawDid = (int)$don['id'];
+                if ($rawDid <= 0) continue;
+
+                // Resolve or create Contact
+                $tel1 = preg_replace('/\D+/', '', (string)($don['tel'] ?? '')) ?? '';
+                if (strlen($tel1) === 11 && str_starts_with($tel1, '00')) $tel1 = substr($tel1, 1);
+                $tel2 = preg_replace('/\D+/', '', (string)($don['tel2'] ?? '')) ?? '';
+                $nameKey = mb_strtolower(trim((string)($don['name'] ?? '')), 'UTF-8');
+
+                $contactId = '';
+                if (strlen($tel1) >= 9 && isset($conByPhone[$tel1])) {
+                    $contactId = $conByPhone[$tel1];
+                } elseif (strlen($tel2) >= 9 && isset($conByPhone[$tel2])) {
+                    $contactId = $conByPhone[$tel2];
+                } elseif ($nameKey !== '' && isset($conByName[$nameKey])) {
+                    $contactId = $conByName[$nameKey];
+                } else {
+                    $normCon = self::normalizeContact([
+                        'legacy_id' => 'WC-DONCON-' . $rawDid,
+                        'name'      => $don['name'] ?? '',
+                        'tel'       => $don['tel'] ?? '',
+                        'email'     => $don['email'] ?? '',
+                        'address'   => $don['address'] ?? '',
+                        'tambon'    => $don['tambon'] ?? '',
+                        'ampor'     => $don['ampor'] ?? '',
+                        'province'  => $don['province'] ?? '',
+                        'zipcode'   => $don['zipcode'] ?? '',
+                        'job'       => $don['job'] ?? '',
+                        'dob_str'   => $don['dob'] ?? '',
+                    ], 'donor', 'ระบบเดิม');
+
+                    if ($normCon !== null) {
+                        $newConId = 'con_v2_d' . $rawDid;
+                        $conCreatedIso = self::toIsoTimestamp((string)($don['created_date'] ?? ''), $now);
+                        $conRec = [
+                            'id'         => $newConId,
+                            'version'    => ($conVer[$newConId] ?? 0) + 1,
+                            'created_at' => $conCreatedIso,
+                            'updated_at' => $now,
+                            'deleted_at' => null,
+                            'created_by' => $actorId,
+                        ] + $normCon;
+                        $batch[] = [
+                            'collection' => 'contacts',
+                            'id'         => $newConId,
+                            'record'     => $conRec,
+                            'summary'    => Schema::summary('contacts', $conRec),
+                        ];
+                        $contactId = $newConId;
+                        $conMeta[$newConId] = ['name' => $normCon['name'], 'phone' => $normCon['phone']];
+                        $pDigits = preg_replace('/\D+/', '', $normCon['phone']) ?? '';
+                        if (strlen($pDigits) >= 9) $conByPhone[$pDigits] = $newConId;
+                        $nLower = mb_strtolower(trim($normCon['name']), 'UTF-8');
+                        if ($nLower !== '') $conByName[$nLower] = $newConId;
+                        $stats['contacts_created']++;
+                    } else {
+                        $contactId = $anonConId;
+                    }
+                }
+
+                $campaignId = $ensureCampaign((int)($don['campaign_id'] ?? 0));
+                $receiverId = $ensureReceiver((int)($don['donate_receiver'] ?? 0));
+
+                $amountSatang = (int)round(max(0.0, (float)($don['amount'] ?? 0)) * 100);
+                $createdIso = self::toIsoTimestamp((string)($don['created_date'] ?? ''), '2017-01-01T00:00:00Z');
+                $updatedIso = self::toIsoTimestamp((string)($don['updated_date'] ?? ''), $createdIso);
+                $donatedAt = self::toCleanDate((string)($don['donate_date'] ?? ''), substr($createdIso, 0, 10));
+
+                // Resolve linked Hadeeya items from donate_hadeeya
+                $dhItems = $dhByDonate[$rawDid] ?? [];
+                $primaryHadId = '';
+                $totalHadQty = 0;
+                $hadeeyaItemsList = [];
+                $itemNotes = [];
+                if ($dhItems) {
+                    arsort($dhItems);
+                    foreach ($dhItems as $legHid => $qty) {
+                        $totalHadQty += $qty;
+                        if (isset($importedHadeeyaIds[$legHid])) {
+                            $crmHid = $importedHadeeyaIds[$legHid];
+                            if ($primaryHadId === '') $primaryHadId = $crmHid;
+                            $hadeeyaItemsList[] = ['hadeeya_id' => $crmHid, 'qty' => (int)$qty];
+                        }
+                        $hLabel = $allLegacyHadeeyaNames[$legHid] ?? ('ฮาดียะห์ #' . $legHid);
+                        $itemNotes[] = $hLabel . ' (x' . $qty . ')';
+                    }
+                }
+
+                // Map legacy donate.status (0..14) -> payment status & hadeeya_status
+                $legStatus = (int)($don['status'] ?? 0);
+                $payStatus = ($legStatus === 1) ? 'cancelled' : 'confirmed';
+                $hadeeyaStatus = match ($legStatus) {
+                    3           => 'confirmed_call', // จัดส่งแล้ว
+                    6, 7        => 'self_pickup',    // มารับของเอง / รับแล้ว
+                    2, 13       => 'no_hadeeya',     // ไม่รับของฮาดียะห์ / บริจาคต่อ
+                    4, 9        => 'no_answer',      // ไม่รับสาย / ปิดเครื่อง
+                    5           => 'wrong_number',   // เบอร์ผิดพลาด / ยังไม่เปิดใช้บริการ
+                    8, 11, 14   => 'confirmed_call', // ยืนยันแล้ว
+                    10, 12      => 'contacting',     // อยู่ระหว่างการติดต่อ / นัดโทรกลับ
+                    default     => ($dhItems ? 'confirmed_call' : 'no_hadeeya'),
+                };
+
+                // Map split_* flags -> distribution_period
+                $distPeriod = 'once';
+                if ((int)($don['split_355'] ?? 0) > 0) $distPeriod = 'all_year';
+                elseif ((int)($don['split_30'] ?? 0) > 0) $distPeriod = '30days';
+                elseif ((int)($don['split_10'] ?? 0) > 0) $distPeriod = 'last_10days';
+                elseif ((int)($don['split_even'] ?? 0) > 0) $distPeriod = 'even_days';
+                elseif ((int)($don['split_odd'] ?? 0) > 0) $distPeriod = 'odd_days';
+                elseif ((int)($don['split_day'] ?? 0) > 0) $distPeriod = 'day';
+                elseif ((int)($don['split_night'] ?? 0) > 0) $distPeriod = 'night';
+
+                // Compose note preserving original note, tracking number, and multi-item list
+                $noteParts = [];
+                $origNote = trim((string)($don['note'] ?? ''));
+                if ($origNote !== '') $noteParts[] = $origNote;
+                if (count($itemNotes) > 1 || ($primaryHadId === '' && $itemNotes)) {
+                    $noteParts[] = 'ฮาดียะห์: ' . implode(', ', $itemNotes);
+                }
+                $trk = trim((string)($don['track_post'] ?? ''));
+                if ($trk !== '') {
+                    $sentDt = self::toCleanDate((string)($don['sent_date'] ?? ''), '');
+                    $noteParts[] = 'เลขพัสดุเดิม: ' . $trk . ($sentDt !== '' ? " ({$sentDt})" : '');
+                }
+                $incTime = trim((string)($don['income_time'] ?? ''));
+                if ($incTime !== '') $noteParts[] = 'เวลาโอน: ' . $incTime;
+
+                $donId = 'don_v2_' . $rawDid;
+                $isDonUpdate = isset($donVer[$donId]);
+                $donRec = [
+                    'id'                  => $donId,
+                    'version'             => ($donVer[$donId] ?? 0) + 1,
+                    'created_at'          => $createdIso,
+                    'updated_at'          => $updatedIso,
+                    'deleted_at'          => null,
+                    'created_by'          => $actorId,
+                    'contact_id'          => $contactId,
+                    'campaign_id'         => $campaignId,
+                    'receiver_id'         => $receiverId,
+                    'amount_satang'       => $amountSatang,
+                    'donated_at'          => $donatedAt,
+                    'status'              => $payStatus,
+                    'hadeeya_status'      => $hadeeyaStatus,
+                    'distribution_period' => $distPeriod,
+                    'hadeeya_id'          => $primaryHadId,
+                    'hadeeya_qty'         => $totalHadQty,
+                    'hadeeya_items'       => $hadeeyaItemsList,
+                    'note'                => mb_substr(implode(' | ', $noteParts), 0, 6000),
+                    'legacy_id'           => 'WC-DON-' . $rawDid,
+                    'legacy_tracking'     => $trk,
+                    'imported_legacy'     => true,
+                ];
+
+                $sum = Schema::summary('donations', $donRec);
+                // Include contact name & phone in summary so search_text indexes phone/name on donations page
+                $cm = $conMeta[$contactId] ?? null;
+                if ($cm) {
+                    $sum['contact_name'] = $cm['name'];
+                    $sum['contact_phone'] = $cm['phone'];
+                    $sum['phone'] = $cm['phone'];
+                }
+                if ($trk !== '') {
+                    $sum['legacy_tracking'] = $trk;
+                }
+
+                $batch[] = [
+                    'collection' => 'donations',
+                    'id'         => $donId,
+                    'record'     => $donRec,
+                    'summary'    => $sum,
+                ];
+
+                if ($isDonUpdate) $stats['donations_updated']++;
+                else $stats['donations_created']++;
+
+                if (count($batch) >= 5000) {
+                    $flush();
+                }
+            }
+            $flush();
+            unset($donatesList);
+        }
+
+        return $stats;
     }
 }
